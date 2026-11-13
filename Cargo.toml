@@ -1,0 +1,25 @@
+[package]
+name = "ai-automations"
+version = "0.1.0"
+edition = "2024"
+description = "A native macOS desktop app for personal AI-powered automations"
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui-kit = "0.9.1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
+strip = true
+
+# GPUI 0.3.12 (used by GPUI Kit 0.9.1) calls unstable Option::map_or_default on
+# macOS. Keep the supplied version working on stable Rust; see
+# vendor/gpui-pre-macos/PATCH.md.
+[patch.crates-io]
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
