@@ -1,63 +1,788 @@
+//! The root view: sidebar navigation, page routing, the live engine tick, and
+//! the actions every page shares.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme,
-    button::{Button, ButtonVariants},
-    h_flex, v_flex,
+    ActiveTheme, h_flex,
+    input::{InputEvent, InputState},
+    v_flex,
 };
 use gpui_kit::*;
 
-/// The root view: a home for the automations added over time.
+use crate::bridge::{self, MouseDevice, PermissionKind};
+use crate::engine::Engine;
+use crate::model::{
+    Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MIN_LONG_PRESS_DELAY_MS, Modifiers, Store,
+};
+use crate::speaker::SpeakerController;
+use crate::ui;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Mouse,
+    Speaker,
+    Permissions,
+}
+
 pub struct Automations {
-    runs: usize,
+    pub(crate) store: Store,
+    pub(crate) engine: Engine,
+    pub(crate) speaker: SpeakerController,
+    pub(crate) page: Page,
+    pub(crate) selected: Option<String>,
+    pub(crate) name_input: Option<Entity<InputState>>,
+    pub(crate) name_input_owner: Option<String>,
+    name_subscription: Option<Subscription>,
+    pub(crate) delay_input: Option<Entity<InputState>>,
+    pub(crate) delay_input_owner: Option<String>,
+    delay_subscription: Option<Subscription>,
+    pub(crate) key_capture: Option<KeyCaptureTarget>,
+    short_capture_focus: FocusHandle,
+    long_capture_focus: FocusHandle,
+    key_capture_subscription: Option<Subscription>,
+    pub(crate) confirm_delete_for: Option<String>,
+    pub(crate) mouse_devices: Vec<MouseDevice>,
+    pub(crate) bridge_version: String,
+    last_mouse_refresh: Instant,
+    last_engine_retry: Instant,
+    _window_closed: Option<Subscription>,
 }
 
 impl Automations {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { runs: 0 }
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut store = Store::load();
+        let short_capture_focus = cx.focus_handle();
+        let long_capture_focus = cx.focus_handle();
+        let mut engine = Engine::new();
+        engine.apply(&store.automations);
+        let speaker =
+            SpeakerController::new(store.speaker_keep_alive, store.speaker_device.clone());
+
+        let bridge_version = bridge::version();
+        let mouse_devices = bridge::mouse_devices();
+
+        let page = Page::Mouse;
+
+        // Keep the footer stats alive without asking the user to interact.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.tick() {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Touch the store once at startup so a first-run save happens before
+        // any interaction, even if the engine is not trusted yet.
+        if store.automations.is_empty() {
+            store.save();
+        }
+
+        // A closed window means the user can no longer see or stop the engine.
+        // Shut it down with the UI instead of leaving a hidden tap behind.
+        let window_closed = cx.on_window_closed(|cx, _| {
+            // Only the app's main window matters; tooltip/popup windows can
+            // close without ending the session.
+            if cx.windows().is_empty() {
+                bridge::stop();
+                cx.quit();
+            }
+        });
+
+        Self {
+            store,
+            engine,
+            speaker,
+            page,
+            selected: None,
+            name_input: None,
+            name_input_owner: None,
+            name_subscription: None,
+            delay_input: None,
+            delay_input_owner: None,
+            delay_subscription: None,
+            key_capture: None,
+            short_capture_focus,
+            long_capture_focus,
+            key_capture_subscription: None,
+            confirm_delete_for: None,
+            mouse_devices,
+            bridge_version,
+            last_mouse_refresh: Instant::now(),
+            last_engine_retry: Instant::now(),
+            _window_closed: Some(window_closed),
+        }
     }
+
+    fn tick(&mut self) -> bool {
+        let observe_speaker = self.page == Page::Speaker;
+        let speaker_changed = self.speaker.tick(Instant::now(), observe_speaker);
+
+        let mut mouse_changed = false;
+        if self.page == Page::Mouse && self.last_mouse_refresh.elapsed() >= Duration::from_secs(5) {
+            self.last_mouse_refresh = Instant::now();
+            let devices = bridge::mouse_devices();
+            if devices != self.mouse_devices {
+                self.mouse_devices = devices;
+                mouse_changed = true;
+            }
+        }
+
+        let refresh = self.engine.refresh();
+        let mut changed = refresh.permissions_changed
+            || refresh.status_changed
+            || speaker_changed
+            || mouse_changed;
+
+        if refresh.became_trusted {
+            self.sync_engine();
+            changed = true;
+        }
+
+        // If the tap failed for a transient reason, give it another chance.
+        // 5s keeps a persistent failure quiet while still self-healing.
+        if self.engine.permissions.can_remap()
+            && !self.engine.running()
+            && self.store.enabled_count() > 0
+            && self.last_engine_retry.elapsed() >= Duration::from_secs(5)
+        {
+            self.last_engine_retry = Instant::now();
+            self.sync_engine();
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn sync_engine(&mut self) {
+        self.engine.apply(&self.store.automations);
+    }
+
+    // ----- selection & editing -------------------------------------------------
+
+    pub(crate) fn open_editor(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(automation) = self.store.get(&id).cloned() else {
+            return;
+        };
+        if self.selected.as_deref() == Some(id.as_str()) {
+            return;
+        }
+
+        self.selected = Some(id.clone());
+        self.confirm_delete_for = None;
+        self.key_capture = None;
+        self.key_capture_subscription = None;
+        self.name_input_owner = Some(id.clone());
+
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(automation.name));
+
+        let subscription = cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let (Some(owner), Some(input)) =
+                (this.name_input_owner.clone(), this.name_input.clone())
+            else {
+                return;
+            };
+            let name = input.read(cx).value().to_string();
+            if name.trim().is_empty() {
+                return;
+            }
+            if let Some(automation) = this.store.get_mut(&owner) {
+                if automation.name != name {
+                    automation.name = name;
+                    this.store.save();
+                    cx.notify();
+                }
+            }
+        });
+
+        self.name_input = Some(input);
+        self.name_subscription = Some(subscription);
+
+        let delay_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(automation.long_press_delay_ms.to_string())
+        });
+        let delay_subscription =
+            cx.subscribe(&delay_input, |this, _input, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let (Some(owner), Some(input)) =
+                    (this.delay_input_owner.clone(), this.delay_input.clone())
+                else {
+                    return;
+                };
+                let raw = input.read(cx).value().to_string();
+                let Ok(value) = raw.trim().parse::<u32>() else {
+                    return;
+                };
+                if !(MIN_LONG_PRESS_DELAY_MS..=MAX_LONG_PRESS_DELAY_MS).contains(&value) {
+                    return;
+                }
+                if let Some(automation) = this.store.get_mut(&owner) {
+                    if automation.long_press_delay_ms != value {
+                        automation.long_press_delay_ms = value;
+                        this.store.save();
+                        this.sync_engine();
+                        cx.notify();
+                    }
+                }
+            });
+        self.delay_input = Some(delay_input);
+        self.delay_input_owner = Some(id);
+        self.delay_subscription = Some(delay_subscription);
+        cx.notify();
+    }
+
+    pub(crate) fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.name_input = None;
+        self.name_input_owner = None;
+        self.name_subscription = None;
+        self.delay_input = None;
+        self.delay_input_owner = None;
+        self.delay_subscription = None;
+        self.key_capture = None;
+        self.key_capture_subscription = None;
+        self.confirm_delete_for = None;
+        cx.notify();
+    }
+
+    pub(crate) fn add_mapping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.all_triggers_used() {
+            return;
+        }
+        let trigger = self.store.first_unused_trigger();
+        let automation = Automation::new(trigger, KeyAction::returning());
+        let id = automation.id.clone();
+        self.store.add(automation);
+        self.sync_engine();
+        self.open_editor(id, window, cx);
+    }
+
+    pub(crate) fn set_speaker_keep_alive(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let enabled = enabled && self.store.speaker_device.is_some();
+        self.store.speaker_keep_alive = enabled;
+        self.store.save();
+        self.speaker.set_enabled(enabled);
+        cx.notify();
+    }
+
+    pub(crate) fn select_speaker(&mut self, name: String, cx: &mut Context<Self>) {
+        self.store.speaker_device = Some(name.clone());
+        self.store.save();
+        self.speaker.set_target(Some(name));
+        cx.notify();
+    }
+
+    pub(crate) fn clear_speaker(&mut self, cx: &mut Context<Self>) {
+        self.store.speaker_device = None;
+        self.store.speaker_keep_alive = false;
+        self.store.save();
+        self.speaker.set_target(None);
+        cx.notify();
+    }
+
+    pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        if page != Page::Mouse {
+            self.selected = None;
+            self.name_input = None;
+            self.name_input_owner = None;
+            self.name_subscription = None;
+            self.delay_input = None;
+            self.delay_input_owner = None;
+            self.delay_subscription = None;
+            self.key_capture = None;
+            self.key_capture_subscription = None;
+        }
+        cx.notify();
+    }
+
+    // ----- mutations -----------------------------------------------------------
+
+    pub(crate) fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(automation) = self.store.get_mut(id) {
+            automation.enabled = enabled;
+        }
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn set_trigger(
+        &mut self,
+        id: &str,
+        trigger: crate::model::MouseTrigger,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.trigger_used_by_other(trigger, id) {
+            return;
+        }
+        if let Some(automation) = self.store.get_mut(id) {
+            automation.trigger = trigger;
+        }
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn begin_key_capture(
+        &mut self,
+        target: KeyCaptureTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.key_capture = Some(target);
+        let focus = self.capture_focus(target).clone();
+        self.key_capture_subscription = Some(cx.on_blur(&focus, window, |this, _, cx| {
+            if this.key_capture.take().is_some() {
+                this.key_capture_subscription = None;
+                cx.notify();
+            }
+        }));
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn capture_focus(&self, target: KeyCaptureTarget) -> &FocusHandle {
+        match target {
+            KeyCaptureTarget::Short => &self.short_capture_focus,
+            KeyCaptureTarget::LongPress => &self.long_capture_focus,
+        }
+    }
+
+    pub(crate) fn cancel_key_capture(&mut self, cx: &mut Context<Self>) {
+        self.key_capture = None;
+        self.key_capture_subscription = None;
+        cx.notify();
+    }
+
+    /// Assign the key that was pressed while a capture field was armed. The
+    /// modifiers come from the same keystroke, so a shortcut can be recorded in
+    /// one press instead of toggling chips afterwards.
+    pub(crate) fn captured_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(target) = self.key_capture else {
+            return;
+        };
+        let Some((key, implied_shift)) = Key::from_keystroke(&event.keystroke.key) else {
+            return;
+        };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+
+        let modifiers = Modifiers {
+            command: event.keystroke.modifiers.platform,
+            option: event.keystroke.modifiers.alt,
+            control: event.keystroke.modifiers.control,
+            shift: event.keystroke.modifiers.shift || implied_shift,
+        };
+
+        if let Some(automation) = self.store.get_mut(&id) {
+            match target {
+                KeyCaptureTarget::Short => {
+                    automation.key = KeyAction { key, modifiers };
+                }
+                KeyCaptureTarget::LongPress => {
+                    if let Some(action) = automation.long_press.as_mut() {
+                        action.key = key;
+                        action.modifiers = modifiers;
+                    }
+                }
+            }
+        }
+
+        self.key_capture = None;
+        self.key_capture_subscription = None;
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_modifier(&mut self, id: &str, modifier: Modifier, cx: &mut Context<Self>) {
+        if let Some(automation) = self.store.get_mut(id) {
+            let modifiers = &mut automation.key.modifiers;
+            let slot = match modifier {
+                Modifier::Command => &mut modifiers.command,
+                Modifier::Option => &mut modifiers.option,
+                Modifier::Control => &mut modifiers.control,
+                Modifier::Shift => &mut modifiers.shift,
+            };
+            *slot = !*slot;
+        }
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn set_long_press_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(automation) = self.store.get_mut(id) {
+            if enabled {
+                if automation.long_press.is_none() {
+                    // Start from the short action; the editor immediately asks
+                    // for the real long-press key. Nothing is baked in.
+                    automation.long_press = Some(automation.key);
+                }
+            } else {
+                automation.long_press = None;
+            }
+        }
+        self.store.save();
+        self.sync_engine();
+        if !enabled {
+            self.key_capture = None;
+            self.key_capture_subscription = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_long_press_modifier(
+        &mut self,
+        id: &str,
+        modifier: Modifier,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(automation) = self.store.get_mut(id) {
+            if let Some(action) = automation.long_press.as_mut() {
+                let modifiers = &mut action.modifiers;
+                let slot = match modifier {
+                    Modifier::Command => &mut modifiers.command,
+                    Modifier::Option => &mut modifiers.option,
+                    Modifier::Control => &mut modifiers.control,
+                    Modifier::Shift => &mut modifiers.shift,
+                };
+                *slot = !*slot;
+            }
+        }
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn set_swallow(&mut self, id: &str, swallow: bool, cx: &mut Context<Self>) {
+        if let Some(automation) = self.store.get_mut(id) {
+            automation.swallow = swallow;
+        }
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    pub(crate) fn request_delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.confirm_delete_for.as_deref() == Some(id) {
+            self.store.remove(id);
+            self.sync_engine();
+            self.close_editor(cx);
+        } else {
+            self.confirm_delete_for = Some(id.to_string());
+            cx.notify();
+        }
+    }
+
+    // ----- permissions ---------------------------------------------------------
+
+    pub(crate) fn grant(&mut self, kind: PermissionKind, cx: &mut Context<Self>) {
+        bridge::request_permission(kind);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(450));
+            bridge::open_settings(kind);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
+        let trusted_before = self.engine.permissions.accessibility;
+        self.engine.refresh();
+        if !trusted_before && self.engine.permissions.accessibility {
+            self.sync_engine();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn restart_engine(&mut self, cx: &mut Context<Self>) {
+        self.engine.stop();
+        self.sync_engine();
+        cx.notify();
+    }
+
+    // ----- chrome --------------------------------------------------------------
+
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mouse_active = self.page == Page::Mouse;
+        let speaker_active = self.page == Page::Speaker;
+        let permissions_active = self.page == Page::Permissions;
+        let enabled = self.store.enabled_count();
+        let total = self.store.automations.len();
+
+        v_flex()
+            .w(px(232.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                v_flex().px(px(12.)).pt(px(46.)).pb(px(20.)).child(
+                    div()
+                        .w_full()
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.start_window_move();
+                        })
+                        .child(ui::brand(cx)),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .px(px(12.))
+                    .gap(px(22.))
+                    .child(
+                        v_flex()
+                            .gap(px(1.))
+                            .child(ui::section_label("AUTOMATIONS", cx))
+                            .child(ui::nav_item(
+                                "nav-mouse",
+                                "Mouse",
+                                IconName::Mouse,
+                                mouse_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Mouse, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-speaker",
+                                "Speaker",
+                                IconName::AudioLines,
+                                speaker_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Speaker, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-keyboard",
+                                "Keyboard",
+                                IconName::Keyboard,
+                                false,
+                                true,
+                                |_, _, _| {},
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-shortcuts",
+                                "Shortcuts",
+                                IconName::Command,
+                                false,
+                                true,
+                                |_, _, _| {},
+                                cx,
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(px(1.))
+                            .child(ui::section_label("SYSTEM", cx))
+                            .child(ui::nav_item(
+                                "nav-permissions",
+                                "Permissions",
+                                IconName::ShieldCheck,
+                                permissions_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Permissions, cx)),
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p(px(11.))
+                            .gap(px(7.))
+                            .rounded(px(9.))
+                            .bg(theme.sidebar_accent.opacity(0.55))
+                            .child(
+                                h_flex()
+                                    .gap(px(7.))
+                                    .child(ui::status_dot(self.status_color(cx)))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_medium()
+                                            .text_color(theme.sidebar_foreground)
+                                            .child(self.engine.summary(enabled)),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("{enabled}/{total}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .child("Mouse automations active"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(2.))
+                            .text_size(px(9.5))
+                            .text_color(theme.muted_foreground.opacity(0.8))
+                            .child("Permissions handled in this app"),
+                    ),
+            )
+    }
+
+    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let enabled = self.store.enabled_count();
+        let total = self.store.automations.len();
+        let version = self.bridge_version.clone();
+
+        h_flex()
+            .w_full()
+            .h(px(30.))
+            .flex_shrink_0()
+            .px(px(16.))
+            .gap(px(14.))
+            .bg(theme.status_bar)
+            .border_t_1()
+            .border_color(theme.status_bar_border)
+            .text_size(px(10.5))
+            .text_color(theme.muted_foreground)
+            .child(
+                h_flex()
+                    .gap(px(7.))
+                    .child(ui::status_dot(self.status_color(cx)))
+                    .child(self.engine.summary(enabled)),
+            )
+            .child(div().flex_1())
+            .child(format!("{enabled} of {total} mappings on"))
+            .child(div().h(px(10.)).w(px(1.)).bg(theme.border))
+            .child(if version.is_empty() || version == "unavailable" {
+                "Mouse engine unavailable".to_string()
+            } else {
+                format!("Swift mouse engine {version}")
+            })
+    }
+
+    fn page_content(&mut self, cx: &Context<Self>) -> AnyElement {
+        match self.page {
+            Page::Mouse => self.mouse_page(cx).into_any_element(),
+            Page::Speaker => self.speaker_page(cx).into_any_element(),
+            Page::Permissions => self.permissions_page(cx).into_any_element(),
+        }
+    }
+
+    fn side_panel(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        match self.page {
+            Page::Mouse if self.selected.is_some() => Some(self.inspector(cx).into_any_element()),
+            Page::Mouse => Some(self.mouse_details(cx).into_any_element()),
+            Page::Speaker => Some(self.speaker_details(cx).into_any_element()),
+            Page::Permissions => None,
+        }
+    }
+
+    pub(crate) fn status_color(&self, cx: &App) -> Hsla {
+        if self.engine.running() {
+            cx.theme().success
+        } else if !self.engine.permissions.can_remap() {
+            cx.theme().warning
+        } else if self.engine.status.error.is_some() {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyCaptureTarget {
+    Short,
+    LongPress,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Modifier {
+    Command,
+    Option,
+    Control,
+    Shift,
 }
 
 impl Render for Automations {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.page_content(cx);
+        let side_panel = self.side_panel(cx);
+
         v_flex()
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_6()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                v_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_3xl().font_semibold().child("AI Automations"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("One place for the workflows that do the busywork."),
-                    ),
-            )
-            .child(
-                h_flex().gap_3().child(
-                    Button::new("try")
-                        .primary()
-                        .label("Try an automation")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.runs += 1;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(
+                // The titlebar is transparent, so give the top strip a drag
+                // target that does not interfere with the page header below.
                 div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match self.runs {
-                        0 => "No runs yet.".to_string(),
-                        1 => "1 run so far.".to_string(),
-                        n => format!("{n} runs so far."),
+                    .id("window-drag")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(30.))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
                     }),
             )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.sidebar(cx))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_stretch()
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .max_w(px(1460.))
+                                    .items_stretch()
+                                    .child(div().flex_1().min_w_0().h_full().child(content))
+                                    .children(side_panel),
+                            ),
+                    ),
+            )
+            .child(self.status_bar(cx))
     }
 }

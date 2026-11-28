@@ -1,0 +1,442 @@
+//! The Rust side of the Swift mouse engine.
+//!
+//! Swift owns the CGEvent tap and does the latency-sensitive work. This module
+//! only marshals JSON across the C ABI and turns it into typed state for the
+//! UI. On non-macOS builds the same interface reports that the engine is
+//! unavailable, so the rest of the app still compiles.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Which macOS permission pane to ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionKind {
+    Accessibility,
+    InputMonitoring,
+    PostEvents,
+}
+
+impl PermissionKind {
+    fn code(self) -> i32 {
+        match self {
+            Self::Accessibility => 0,
+            Self::InputMonitoring => 1,
+            Self::PostEvents => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Permissions {
+    #[serde(default)]
+    pub accessibility: bool,
+    #[serde(default)]
+    pub input_monitoring: bool,
+    #[serde(default)]
+    pub post_events: bool,
+}
+
+impl Permissions {
+    /// Whether the engine can both observe mouse buttons and send keys.
+    pub fn can_remap(&self) -> bool {
+        self.accessibility && self.post_events
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct EngineStatus {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub tap_active: bool,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub input_monitoring: bool,
+    #[serde(default)]
+    pub post_events: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub counts: HashMap<String, u64>,
+    #[serde(default)]
+    pub last_fired_ms: HashMap<String, u64>,
+    #[serde(default)]
+    pub fired_total: u64,
+    #[serde(default)]
+    pub tap_disabled_count: u64,
+}
+
+impl EngineStatus {
+    pub fn error_description(&self) -> Option<&'static str> {
+        match self.error.as_deref()? {
+            "accessibility_required" => Some("Accessibility access is required."),
+            "post_events_denied" => Some("macOS is blocking synthetic key presses."),
+            "event_tap_unavailable" => {
+                Some("The system did not allow the mouse listener to start.")
+            }
+            "event_tap_start_timeout" => Some("The mouse listener did not start in time."),
+            "key_event_creation_failed" => Some("A key press could not be created."),
+            "no_mappings" => Some("No mappings are enabled."),
+            "unsupported_platform" => Some("Mouse automations are macOS-only for now."),
+            _ => Some("The mouse engine stopped unexpectedly."),
+        }
+    }
+}
+
+/// A point-in-time snapshot of the Mac's audio outputs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct AudioStatus {
+    #[serde(default)]
+    pub default_output_name: String,
+    #[serde(default)]
+    pub default_output_alive: bool,
+    #[serde(default)]
+    pub any_output_running: bool,
+    #[serde(default)]
+    pub default_output_id: Option<u64>,
+    #[serde(default)]
+    pub outputs: Vec<AudioOutput>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct AudioOutput {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub alive: bool,
+    #[serde(default)]
+    pub id: u64,
+}
+
+/// An external pointing device currently visible to IOKit HID.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MouseDevice {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub connection: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub battery: Option<u8>,
+    #[serde(default)]
+    pub charging: bool,
+    #[serde(default)]
+    pub bluetooth: bool,
+    #[serde(default)]
+    pub vendor_id: u32,
+    #[serde(default)]
+    pub product_id: u32,
+    #[serde(default)]
+    pub location_id: u64,
+}
+
+#[derive(Default, Deserialize)]
+struct MouseDeviceList {
+    #[serde(default)]
+    devices: Vec<MouseDevice>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineConfig {
+    pub mappings: Vec<EngineMapping>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineMapping {
+    pub id: String,
+    /// CGEvent mouse button number: 2 is middle, 3 is back, 4 is forward.
+    pub button: u8,
+    /// macOS virtual key code.
+    pub key_code: u16,
+    /// CGEventFlags raw value for modifiers.
+    pub flags: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_press: Option<EngineLongPress>,
+    pub swallow: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineLongPress {
+    /// macOS virtual key code sent when the threshold is reached.
+    pub key_code: u16,
+    /// CGEventFlags raw value for modifiers.
+    pub flags: u64,
+    pub threshold_ms: u32,
+}
+
+pub fn version() -> String {
+    imp::version()
+}
+
+pub fn permissions() -> Permissions {
+    imp::permissions()
+}
+
+pub fn request_permission(kind: PermissionKind) -> Permissions {
+    imp::request_permission(kind)
+}
+
+pub fn open_settings(kind: PermissionKind) {
+    imp::open_settings(kind)
+}
+
+pub fn start(config: &EngineConfig) -> EngineStatus {
+    imp::start(config)
+}
+
+pub fn stop() -> EngineStatus {
+    imp::stop()
+}
+
+pub fn status() -> EngineStatus {
+    imp::status()
+}
+
+pub fn audio_status() -> AudioStatus {
+    imp::audio_status()
+}
+
+pub fn mouse_devices() -> Vec<MouseDevice> {
+    imp::mouse_devices()
+}
+
+/// Install the menu bar item. Safe to call more than once.
+pub fn install_menu_bar(app_name: &str) {
+    imp::install_menu_bar(app_name);
+}
+
+/// Hide the main window for the menu bar. Returns true when the close should be
+/// cancelled; false lets a real quit close the window.
+pub fn hide_window() -> bool {
+    imp::hide_window()
+}
+
+/// Let the window close as part of a real quit.
+pub fn begin_quit() {
+    imp::begin_quit();
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_char;
+
+    use serde::de::DeserializeOwned;
+
+    use super::{
+        AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
+        Permissions,
+    };
+
+    unsafe extern "C" {
+        fn mb_version() -> *mut c_char;
+        fn mb_permissions() -> *mut c_char;
+        fn mb_request_permission(kind: i32) -> *mut c_char;
+        fn mb_open_settings(kind: i32);
+        fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
+        fn mb_engine_stop() -> *mut c_char;
+        fn mb_engine_status() -> *mut c_char;
+        fn mb_audio_status() -> *mut c_char;
+        fn mb_mouse_devices() -> *mut c_char;
+        fn mb_menu_bar_install(app_name: *const c_char);
+        fn mb_menu_bar_hide() -> i32;
+        fn mb_menu_bar_begin_quit();
+        fn mb_free(pointer: *mut c_char);
+    }
+
+    fn take_string(pointer: *mut c_char) -> String {
+        if pointer.is_null() {
+            return String::new();
+        }
+        // SAFETY: the Swift side always hands back a NUL-terminated strdup'd
+        // string, which we release exactly once with mb_free.
+        let value = unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { mb_free(pointer) };
+        value
+    }
+
+    fn parse<T: DeserializeOwned + Default>(json: String) -> T {
+        serde_json::from_str(&json).unwrap_or_default()
+    }
+
+    pub fn version() -> String {
+        take_string(unsafe { mb_version() })
+    }
+
+    pub fn permissions() -> Permissions {
+        parse(take_string(unsafe { mb_permissions() }))
+    }
+
+    pub fn request_permission(kind: PermissionKind) -> Permissions {
+        parse(take_string(unsafe { mb_request_permission(kind.code()) }))
+    }
+
+    pub fn open_settings(kind: PermissionKind) {
+        unsafe { mb_open_settings(kind.code()) };
+    }
+
+    pub fn start(config: &EngineConfig) -> EngineStatus {
+        let json = serde_json::to_string(config).unwrap_or_else(|_| "{\"mappings\":[]}".into());
+        let config = CString::new(json).unwrap_or_default();
+        parse(take_string(unsafe { mb_engine_start(config.as_ptr()) }))
+    }
+
+    pub fn stop() -> EngineStatus {
+        parse(take_string(unsafe { mb_engine_stop() }))
+    }
+
+    pub fn status() -> EngineStatus {
+        parse(take_string(unsafe { mb_engine_status() }))
+    }
+
+    pub fn audio_status() -> AudioStatus {
+        parse(take_string(unsafe { mb_audio_status() }))
+    }
+
+    pub fn mouse_devices() -> Vec<MouseDevice> {
+        let list: MouseDeviceList = parse(take_string(unsafe { mb_mouse_devices() }));
+        list.devices
+    }
+
+    pub fn install_menu_bar(app_name: &str) {
+        let name = CString::new(app_name).unwrap_or_default();
+        unsafe { mb_menu_bar_install(name.as_ptr()) };
+    }
+
+    pub fn hide_window() -> bool {
+        unsafe { mb_menu_bar_hide() != 0 }
+    }
+
+    pub fn begin_quit() {
+        unsafe { mb_menu_bar_begin_quit() };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use super::{
+        AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
+        Permissions,
+    };
+
+    pub fn version() -> String {
+        "unavailable".into()
+    }
+
+    pub fn permissions() -> Permissions {
+        Permissions::default()
+    }
+
+    pub fn request_permission(_kind: PermissionKind) -> Permissions {
+        Permissions::default()
+    }
+
+    pub fn open_settings(_kind: PermissionKind) {}
+
+    pub fn start(_config: &EngineConfig) -> EngineStatus {
+        EngineStatus {
+            error: Some("unsupported_platform".into()),
+            ..Default::default()
+        }
+    }
+
+    pub fn stop() -> EngineStatus {
+        EngineStatus::default()
+    }
+
+    pub fn status() -> EngineStatus {
+        EngineStatus {
+            error: Some("unsupported_platform".into()),
+            ..Default::default()
+        }
+    }
+
+    pub fn audio_status() -> AudioStatus {
+        AudioStatus::default()
+    }
+
+    pub fn mouse_devices() -> Vec<MouseDevice> {
+        Vec::new()
+    }
+
+    pub fn install_menu_bar(_app_name: &str) {}
+
+    pub fn hide_window() -> bool {
+        false
+    }
+
+    pub fn begin_quit() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_swift_bridge_reports_a_version() {
+        assert!(!version().is_empty());
+    }
+
+    #[test]
+    fn audio_snapshot_parses() {
+        let raw = r#"{
+            "default_output_name": "boAt Stone 352",
+            "default_output_alive": true,
+            "any_output_running": false,
+            "default_output_id": 42,
+            "outputs": [{"name": "boAt Stone 352", "running": false, "alive": true, "id": 42}]
+        }"#;
+        let status: AudioStatus = serde_json::from_str(raw).unwrap();
+        assert_eq!(status.default_output_name, "boAt Stone 352");
+        assert_eq!(status.default_output_id, Some(42));
+        assert_eq!(status.outputs.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a macOS audio output device"]
+    fn coreaudio_reports_a_default_output() {
+        let status = audio_status();
+        assert!(
+            !status.default_output_name.is_empty(),
+            "CoreAudio should report a default output device"
+        );
+    }
+
+    #[test]
+    fn mouse_device_snapshot_parses() {
+        let raw = r#"{
+            "devices": [
+                {"name":"Wireless Device","connection":"USB receiver","transport":"USB","battery":null,
+                 "charging":false,"bluetooth":false,"vendor_id":12625,"product_id":12320,"location_id":17891328},
+                {"name":"MX Master 3S","connection":"Bluetooth","transport":"Bluetooth","battery":74,
+                 "charging":false,"bluetooth":true,"vendor_id":1,"product_id":2,"location_id":0}
+            ]
+        }"#;
+        let list: MouseDeviceList = serde_json::from_str(raw).unwrap();
+        assert_eq!(list.devices.len(), 2);
+        assert_eq!(list.devices[0].connection, "USB receiver");
+        assert_eq!(list.devices[1].battery, Some(74));
+        assert!(list.devices[1].bluetooth);
+    }
+
+    #[test]
+    #[ignore = "requires IOKit HID devices"]
+    fn hid_mouse_devices_are_readable() {
+        println!("{:?}", mouse_devices());
+    }
+
+    #[test]
+    fn permission_snapshot_round_trips() {
+        // Values depend on the machine running the tests; the call itself
+        // must not trap or panic.
+        let permissions = permissions();
+        assert!(permissions.can_remap() || !permissions.accessibility);
+    }
+}

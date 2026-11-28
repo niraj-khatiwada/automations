@@ -1,57 +1,240 @@
-# ai-automations
+# Automations
 
-A native desktop app for my personal AI automations.
+A native macOS desktop app for personal automations — both the AI-powered kind
+and the general, everyday kind. One window, one place for permissions, and one
+home for every workflow that makes the day lighter.
 
-The goal is simple: build one place where my AI workflows live, so repetitive
-work can be handed off and my day gets a little lighter. It is a real desktop
-app — not a web app in a shell — built with Rust and [GPUI](https://www.gpui.rs/),
-the GPU-accelerated framework behind the Zed editor. It uses
-[GPUI Kit](https://gpui-kit.com) for its components and styling.
+Some automations lean on AI; many are just a mouse remap, a keyboard shortcut,
+or a small script. They all live in the same library here.
 
-The app is **macOS-first** for now. GPUI is cross-platform, so the door stays
-open, but the macOS experience is the one being built and polished.
+Today the **Mouse** and **Speaker** sections are live. **Keyboard** and
+**Shortcuts** are next in the same shell.
 
-## Status
+## What works
 
-Early scaffold. The window opens; the automations come next.
+- A fresh install starts empty: no sample mapping and no speaker are baked in.
+  The Mouse page lists whatever external mouse macOS reports, and you add the
+  first mapping yourself.
+- The Mouse page lists the connected external mouse and its transport
+  (Bluetooth, USB, or a USB receiver). Bluetooth mice show their battery
+  percentage when macOS exposes it; mappings themselves remain global and apply
+  to every mouse.
+- Add mappings for the middle, back, forward, and extra buttons (6–8).
+- **Press any key to assign it.** Click the key field, then press a letter,
+  number, punctuation key, arrow, function key, or another key. Modifiers pressed
+  at the same time are recorded too, so **Control + `** is a single press, not a
+  list to hunt through.
+- Choose whether the original mouse click is swallowed.
+- Mappings are global: they work in every app while Automations is open.
+- Toggle or delete a mapping at any time. Changes apply immediately.
+- The app asks for the macOS permissions it needs, checks them live, and starts
+  the engine automatically once access is granted.
+- **Menu bar:** closing the main window hides it and keeps Automations running
+  from a bolt status item. Open the window or quit from that menu. Mouse
+  automations and the Speaker timer keep running while hidden.
+- **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
+  minutes. The output list comes from macOS at runtime; no model name is built
+  into the app. It only runs when the chosen speaker is the default output and
+  every audio output is idle; otherwise it skips and reports why. Off until you
+  select a speaker and enable it.
+- Shows the chosen speaker's battery percentage when macOS' Bluetooth report
+  exposes one; otherwise it says `Not reported` and keeps the keep-alive
+  working normally.
+- Mappings and settings live in `~/Library/Application Support/Automations/automations.json`
+  for production and `~/Library/Application Support/Automations Dev/automations.json`
+  for development.
+- The keep-alive clip is cached next to the matching settings file as `keep-alive.wav`.
+
+## Speaker keep-alive
+
+Each available output appears as a card on the **Speaker** page. Select one,
+then enable keep-alive. The app checks CoreAudio before each turn: the chosen speaker must
+be the live default output, and
+`kAudioDevicePropertyDeviceIsRunningSomewhere` must be false on every
+output-capable device. Only then does it play a 0.6 second, roughly -70 dBFS
+clip through `afplay` (falling back to `ffplay`). If music is playing, it skips
+that turn without interrupting it and tries again three minutes later.
+
+The cards are built from the current CoreAudio outputs, including the current
+default. Nothing is preselected. The chosen card expands to show the timer and
+battery; other outputs stay as compact cards with a **Use** button. If the
+chosen speaker disappears it stays in the list as offline until you pick another
+one or clear the selection.
+
+The app owns the timer; there is no launch agent, and closing the window keeps
+it running from the menu bar. The status line shows the last keep-alive, the
+next one, and the last skip reason (for example `audio playing` or
+`speaker not connected`).
+
+The Speaker page also shows the chosen speaker's battery when macOS reports
+it. It reads `system_profiler SPBluetoothDataType` at most once every five
+minutes (only while the Speaker page is open) and accepts the usual
+`device_batteryLevel` field. Many speakers do not implement Bluetooth battery
+reporting; in that case the UI says `Not reported` rather than guessing. The
+speaker must be connected for the probe to run.
+
+### Mouse long press
+
+A mapping can have a second action: if the mouse button is still down after
+its **delay** (default **500 ms**), the long-press shortcut is pressed and the
+short action is skipped. The shortcut stays down until the mouse button is
+released, then is released once. That makes hold-to-dictate apps (such as Hex)
+record for the whole hold; for a normal shortcut the app still sees one press.
+The delay and the long-press shortcut are separate options in the mapping
+editor; the delay accepts 50–5000 ms, and the shortcut is captured by pressing
+it. Existing version 1 stores keep their middle mapping and are upgraded
+automatically, but a fresh install has no seed mapping.
+
+## First run
+
+1. Open **Mouse**, choose a button, click the key field, and press the key you
+   want to send. Add a long press and its delay if needed.
+2. Open **Speaker**, pick your output device from the list, then enable
+   keep-alive if you want it.
+3. Grant Accessibility from **Permissions** when macOS asks.
+
+No mouse model, speaker model, button, or shortcut is hardcoded as a setting.
+The app stores only what you choose.
+
+## Permissions
+
+Automations does the remapping with a `CGEvent` tap, so macOS requires:
+
+| Permission | Why |
+| --- | --- |
+| **Accessibility** | Watch a mapped mouse button and send the key. |
+| **Input monitoring** | Optional on most Macs; lets the tap observe buttons without changing them. |
+| **Send key presses** | macOS' check for synthesised keyboard events. |
+
+Open **Permissions** in the sidebar to see the live state of each grant, open
+the matching System Settings pane, or re-check after changing access. On newer
+Macs the pane is called **Privacy & Security → Device Control and Data Access**
+and lists Automations with a single toggle.
+
+macOS ties Accessibility grants to the signed app bundle. With the
+Apple Development signature the grant normally survives rebuilds; moving or
+renaming the bundle, or resetting the permission, asks again. The engine starts
+by itself as soon as the permission tick sees access.
 
 ## Tech
 
-- Rust (edition 2024)
-- [GPUI Kit](https://crates.io/crates/gpui-kit) — GPUI, GPUI Base and GPUI Component in one dependency
+- **Rust + [GPUI](https://www.gpui.rs/)** for the native UI and app state.
+- **[GPUI Kit](https://gpui-kit.com)** for the component library and theming.
+- **Swift + CoreGraphics/CoreAudio** for the event tap and audio state, with a
+  small C ABI between the two halves.
 
-## Getting started
-
-Install the [Rust toolchain](https://rust-lang.org/) (1.95 or later), then:
-
-```sh
-cargo run
-```
-
-Type-check without building:
-
-```sh
-cargo check
-```
-
-## Building a macOS app
-
-```sh
-make app        # release build → target/ai-automations.app
-make app.debug  # faster, unoptimized bundle
-```
-
-Run `make` to see every target.
-
-## Layout
+The Swift engine is built as a **static library** (`build.rs` invokes `swiftc`)
+and linked into the Rust binary. The shipped app is one self-contained bundle:
+no helper process, no separately signed dylib, and no IPC in the event path.
+Swift owns the latency-sensitive tap; Rust owns the UI, storage, and engine
+state.
 
 ```
 src/
-  main.rs    app entry point and window setup
-  app.rs     the root view
-vendor/      patched GPUI macOS crate for stable Rust
-scripts/     macOS bundle script
+  main.rs        window and app bootstrap
+  app.rs         sidebar, routing, actions, live tick
+  model.rs       mappings, settings and the on-disk store
+  engine.rs      keeps the Swift tap in sync with the store
+  speaker.rs     speaker keep-alive timer, WAV cache, CoreAudio decisions
+  bridge.rs      typed Rust wrapper around the C ABI
+  ui.rs          shared visual pieces
+  views/
+    mouse.rs     Mouse page, overview panel, mapping editor
+    speaker.rs   Speaker page, speaker cards, keep-alive panel
+    permissions.rs
+swift/
+  MouseBridge/   event tap, permissions, synthetic keys, CoreAudio, HID, menu bar
+  Tests/         end-to-end harness
 ```
+
+## Getting started
+
+Requires the Rust toolchain (1.95+) and Xcode / the Swift toolchain.
+
+```sh
+cargo run          # development channel, plain binary
+make app           # production bundle → target/Automations.app
+make app.debug     # development bundle → target/Automations Dev.app
+make dmg           # release build and installer → target/Automations-<version>.dmg
+```
+
+## Build channels
+
+Development and production are separate apps to macOS. They use different
+bundle identifiers, names, data folders and TCC records, so a debug build never
+overwrites the release permissions or mappings.
+
+| Channel | Bundle | Bundle identifier | App data |
+| --- | --- | --- | --- |
+| Development (`cargo run`, `make app.debug`) | `Automations Dev.app` | `com.nirajkhatiwada.ai-automations.dev` | `~/Library/Application Support/Automations Dev` |
+| Production (`make app`) | `Automations.app` | `com.nirajkhatiwada.ai-automations` | `~/Library/Application Support/Automations` |
+
+The production identifier is unchanged so an existing Accessibility grant
+survives upgrades. The development app displays as **Automations Dev** in the
+Dock, menu bar and permission list.
+
+`cargo run` launches a plain development binary. macOS grants permissions to a
+bundle, so for daily use build a bundle and grant that channel Accessibility:
+`make app` for production or `make app.debug` for development.
+
+Both channels are signed with the first local **Apple Development** identity
+the script finds, which gives macOS a stable identity and lets grants survive
+ordinary rebuilds. Set `AUTOMATIONS_SIGN_IDENTITY` to choose another identity;
+if none exists the script falls back to an ad-hoc signature.
+
+Use one channel at a time when both would map the same mouse button: the event
+taps are global.
+
+## Menu bar
+
+The bolt status item is always present while Automations is running. Closing
+the main window hides it and switches the app to the menu bar (the Dock icon
+goes away while hidden). Use the status menu to **Open Automations** again or
+**Quit Automations**; the development channel's menu is labeled
+**Automations Dev**.
+
+Hiding the window does not stop the app: the global event tap and the Speaker
+keep-alive timer stay alive. There is no launch agent. macOS' transparent app
+lifecycle quit is refused while the app is running in the background; normal
+logout, restart, shutdown and the explicit Quit still work.
+
+Type-check and unit tests:
+
+```sh
+cargo check
+cargo test
+```
+
+Two CoreAudio checks are marked `#[ignore]` because they need an audio device;
+run them on a Mac with:
+
+```sh
+cargo test -- --ignored --nocapture
+```
+
+Test the Swift engine end-to-end (opens a small window, injects a middle click,
+and verifies Return arrived):
+
+```sh
+./scripts/test-mouse-engine.sh
+```
+
+The harness needs Accessibility for the calling terminal.
+
+## Release installer
+
+`make dmg` builds the production bundle, signs it, and writes a compressed
+disk image at `target/Automations-<version>.dmg`. Open the image, drag
+**Automations** into **Applications**, and launch it from there. The DMG is
+ad-hoc or Apple Development signed depending on the identity available; it is
+not notarized, so the first launch may need **Open** from the context menu.
+
+## Layout
+
+The app follows the system light/dark appearance. The sidebar is the automation
+library; **Mouse** is the first section. The right-hand panel shows live engine
+and permission details, or the editor when a mapping is selected. The footer
+shows whether the engine is listening and how many mappings are active.
 
 ## License
 
