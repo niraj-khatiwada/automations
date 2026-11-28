@@ -19,6 +19,9 @@ Today the **Mouse** and **Speaker** sections are live. **Keyboard** and
   (Bluetooth, USB, or a USB receiver). Bluetooth mice show their battery
   percentage when macOS exposes it; mappings themselves remain global and apply
   to every mouse.
+- **Tune pointer and scroll speed** for the external mouse. Pointer speed uses
+  macOS' 0–3 tracking scale; scroll speed is a 0.25×–3× multiplier. Both are
+  applied live and leave the built-in trackpad and trackpad scrolling alone.
 - Add mappings for the middle, back, forward, and extra buttons (6–8).
 - **Press any key to assign it.** Click the key field, then press a letter,
   number, punctuation key, arrow, function key, or another key. Modifiers pressed
@@ -143,8 +146,8 @@ src/
     speaker.rs   Speaker page, speaker cards, keep-alive panel
     permissions.rs
 swift/
-  MouseBridge/   event tap, permissions, synthetic keys, CoreAudio, HID, menu bar
-  Tests/         end-to-end harness
+  MouseBridge/   event tap, pointer/scroll speed, permissions, keys, HID, menu bar
+  Tests/         end-to-end harness (buttons, long press, scroll scaling)
 ```
 
 ## Getting started
@@ -217,6 +220,7 @@ and verifies Return arrived):
 
 ```sh
 ./scripts/test-mouse-engine.sh
+./scripts/test-scroll-engine.sh
 ```
 
 The harness needs Accessibility for the calling terminal.

@@ -10,6 +10,7 @@ use gpui_kit::component::{
     h_flex,
     input::Input,
     scroll::ScrollableElement as _,
+    slider::Slider,
     switch::Switch,
     v_flex,
 };
@@ -18,7 +19,10 @@ use gpui_kit::*;
 
 use crate::app::{Automations, KeyCaptureTarget, Modifier, Page};
 use crate::bridge::{MouseDevice, PermissionKind};
-use crate::model::{Automation, DEFAULT_LONG_PRESS_DELAY_MS, KeyAction, MouseTrigger};
+use crate::model::{
+    Automation, DEFAULT_LONG_PRESS_DELAY_MS, KeyAction, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
+    MIN_POINTER_SPEED, MIN_SCROLL_SPEED, MouseTrigger,
+};
 use crate::ui;
 
 impl Automations {
@@ -134,6 +138,7 @@ impl Automations {
                                         .pb(px(4.))
                                         .children(banner)
                                         .child(self.mouse_device_section(cx))
+                                        .child(self.mouse_speed_section(cx))
                                         .child(
                                             h_flex()
                                                 .w_full()
@@ -160,6 +165,160 @@ impl Automations {
                         ),
                 ),
             )
+    }
+
+    fn mouse_speed_section(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let pointer = self.pointer_speed_slider.read(cx).value().end();
+        let scroll = self.scroll_slider.read(cx).value().end();
+        let pointer_value = if self.pointer_speed_available {
+            format!("{pointer:.2}")
+        } else {
+            "—".to_string()
+        };
+        let scroll_value = format!("{scroll:.2}×");
+
+        v_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child("SPEED"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.muted_foreground)
+                            .child("External mouse only"),
+                    ),
+            )
+            .child(
+                ui::card(cx).child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(14.))
+                        .p(px(16.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_semibold()
+                                                .child("Pointer speed"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child(pointer_value),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.muted_foreground)
+                                        .whitespace_normal()
+                                        .child("Cursor movement. Trackpad acceleration is untouched."),
+                                )
+                                .child(
+                                    Slider::new(&self.pointer_speed_slider)
+                                        .horizontal()
+                                        .w_full()
+                                        .disabled(!self.pointer_speed_available)
+                                        .accessibility_label("External mouse pointer speed"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .text_size(px(9.5))
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{MIN_POINTER_SPEED:.2}  Slowest"))
+                                        .child(format!("{MAX_POINTER_SPEED:.2}  Fastest")),
+                                )
+                                .when(!self.pointer_speed_available, |this| {
+                                    this.child(ui::tip(
+                                        "Connect an external mouse to change pointer speed.",
+                                        cx,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(1.))
+                                .bg(theme.border),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_semibold()
+                                                .child("Scroll speed"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child(scroll_value),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.muted_foreground)
+                                        .whitespace_normal()
+                                        .child("Wheel scrolling. Trackpad and Magic Mouse pass through unchanged."),
+                                )
+                                .child(
+                                    Slider::new(&self.scroll_slider)
+                                        .horizontal()
+                                        .w_full()
+                                        .accessibility_label("External mouse scroll speed"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .text_size(px(9.5))
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{MIN_SCROLL_SPEED:.2}×  Slower"))
+                                        .child("1.00×  Normal")
+                                        .child(format!("{MAX_SCROLL_SPEED:.2}×  Faster")),
+                                ),
+                        )
+                        .child(ui::tip(
+                            "Changes apply live. Trackpad scrolling and acceleration are left alone.",
+                            cx,
+                        )),
+                ),
+            )
+            .into_any_element()
     }
 
     fn mouse_device_section(&self, cx: &Context<Self>) -> AnyElement {

@@ -135,6 +135,17 @@ pub struct MouseDevice {
     pub location_id: u64,
 }
 
+/// Live state of the external mouse's pointer-speed property.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PointerSpeedStatus {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub value: f64,
+    #[serde(default)]
+    pub applied: u64,
+}
+
 #[derive(Default, Deserialize)]
 struct MouseDeviceList {
     #[serde(default)]
@@ -144,6 +155,8 @@ struct MouseDeviceList {
 #[derive(Clone, Debug, Serialize)]
 pub struct EngineConfig {
     pub mappings: Vec<EngineMapping>,
+    /// Multiplier applied to non-continuous (external wheel) scroll events.
+    pub scroll_speed: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -205,6 +218,14 @@ pub fn mouse_devices() -> Vec<MouseDevice> {
     imp::mouse_devices()
 }
 
+pub fn pointer_speed() -> PointerSpeedStatus {
+    imp::pointer_speed()
+}
+
+pub fn set_pointer_speed(speed: f64) -> PointerSpeedStatus {
+    imp::set_pointer_speed(speed)
+}
+
 /// Install the menu bar item. Safe to call more than once.
 pub fn install_menu_bar(app_name: &str) {
     imp::install_menu_bar(app_name);
@@ -230,7 +251,7 @@ mod imp {
 
     use super::{
         AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
-        Permissions,
+        Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -243,6 +264,8 @@ mod imp {
         fn mb_engine_status() -> *mut c_char;
         fn mb_audio_status() -> *mut c_char;
         fn mb_mouse_devices() -> *mut c_char;
+        fn mb_pointer_speed() -> *mut c_char;
+        fn mb_set_pointer_speed(speed: f64) -> *mut c_char;
         fn mb_menu_bar_install(app_name: *const c_char);
         fn mb_menu_bar_hide() -> i32;
         fn mb_menu_bar_begin_quit();
@@ -305,6 +328,14 @@ mod imp {
         list.devices
     }
 
+    pub fn pointer_speed() -> PointerSpeedStatus {
+        parse(take_string(unsafe { mb_pointer_speed() }))
+    }
+
+    pub fn set_pointer_speed(speed: f64) -> PointerSpeedStatus {
+        parse(take_string(unsafe { mb_set_pointer_speed(speed) }))
+    }
+
     pub fn install_menu_bar(app_name: &str) {
         let name = CString::new(app_name).unwrap_or_default();
         unsafe { mb_menu_bar_install(name.as_ptr()) };
@@ -323,7 +354,7 @@ mod imp {
 mod imp {
     use super::{
         AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
-        Permissions,
+        Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -364,6 +395,14 @@ mod imp {
 
     pub fn mouse_devices() -> Vec<MouseDevice> {
         Vec::new()
+    }
+
+    pub fn pointer_speed() -> PointerSpeedStatus {
+        PointerSpeedStatus::default()
+    }
+
+    pub fn set_pointer_speed(_speed: f64) -> PointerSpeedStatus {
+        PointerSpeedStatus::default()
     }
 
     pub fn install_menu_bar(_app_name: &str) {}
@@ -430,6 +469,16 @@ mod tests {
     #[ignore = "requires IOKit HID devices"]
     fn hid_mouse_devices_are_readable() {
         println!("{:?}", mouse_devices());
+    }
+
+    #[test]
+    fn engine_config_serializes_the_scroll_multiplier() {
+        let config = EngineConfig {
+            mappings: Vec::new(),
+            scroll_speed: 2.0,
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"scroll_speed\":2.0"));
     }
 
     #[test]

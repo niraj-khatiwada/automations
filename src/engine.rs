@@ -37,22 +37,23 @@ impl Engine {
     }
 
     /// Restarts the tap only when the effective mapping list changes.
-    pub fn apply(&mut self, automations: &[Automation]) {
+    pub fn apply(&mut self, automations: &[Automation], scroll_speed: f64) {
         let config = EngineConfig {
             mappings: automations
                 .iter()
                 .filter(|automation| automation.enabled)
                 .map(Automation::engine_mapping)
                 .collect(),
+            scroll_speed,
         };
         let json = serde_json::to_string(&config).unwrap_or_default();
-        let empty = config.mappings.is_empty();
+        let idle = config.mappings.is_empty() && (config.scroll_speed - 1.0).abs() < 0.0001;
 
-        if self.applied.as_deref() == Some(json.as_str()) && (self.status.running || empty) {
+        if self.applied.as_deref() == Some(json.as_str()) && (self.status.running || idle) {
             return;
         }
 
-        if empty {
+        if idle {
             if self.status.running {
                 self.status = bridge::stop();
             }

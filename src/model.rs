@@ -518,6 +518,17 @@ pub const DEFAULT_LONG_PRESS_DELAY_MS: u32 = 500;
 pub const MIN_LONG_PRESS_DELAY_MS: u32 = 50;
 pub const MAX_LONG_PRESS_DELAY_MS: u32 = 5000;
 
+/// Scroll multiplier for discrete wheel mice.
+pub const DEFAULT_SCROLL_SPEED: f64 = 1.0;
+pub const MIN_SCROLL_SPEED: f64 = 0.25;
+pub const MAX_SCROLL_SPEED: f64 = 3.0;
+pub const MIN_POINTER_SPEED: f64 = 0.0;
+pub const MAX_POINTER_SPEED: f64 = 3.0;
+
+fn default_scroll_speed() -> f64 {
+    DEFAULT_SCROLL_SPEED
+}
+
 fn default_long_press_delay() -> u32 {
     DEFAULT_LONG_PRESS_DELAY_MS
 }
@@ -629,12 +640,21 @@ struct StoreFile {
     /// speaker until one is picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speaker_device: Option<String>,
+    /// Scroll multiplier for external wheel mice. Trackpads are untouched.
+    #[serde(default = "default_scroll_speed")]
+    scroll_speed: f64,
+    /// Optional pointer-speed override for the external mouse (0.0–3.0). None
+    /// means the app leaves macOS' current mouse speed alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pointer_speed: Option<f64>,
 }
 
 pub struct Store {
     pub automations: Vec<Automation>,
     pub speaker_keep_alive: bool,
     pub speaker_device: Option<String>,
+    pub scroll_speed: f64,
+    pub pointer_speed: Option<f64>,
     path: PathBuf,
     pub save_error: Option<String>,
 }
@@ -656,6 +676,8 @@ impl Store {
             automations: Vec::new(),
             speaker_keep_alive: false,
             speaker_device: None,
+            scroll_speed: DEFAULT_SCROLL_SPEED,
+            pointer_speed: None,
             path,
             save_error: None,
         };
@@ -676,6 +698,11 @@ impl Store {
                         store.automations = file.automations;
                         store.speaker_keep_alive = file.speaker_keep_alive;
                         store.speaker_device = file.speaker_device;
+                        store.scroll_speed =
+                            file.scroll_speed.clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+                        store.pointer_speed = file
+                            .pointer_speed
+                            .map(|speed| speed.clamp(MIN_POINTER_SPEED, MAX_POINTER_SPEED));
                         if version < STORE_VERSION {
                             migrate_v1_to_v2(&mut store.automations);
                         }
@@ -722,6 +749,8 @@ impl Store {
             automations: self.automations.clone(),
             speaker_keep_alive: self.speaker_keep_alive,
             speaker_device: self.speaker_device.clone(),
+            scroll_speed: self.scroll_speed,
+            pointer_speed: self.pointer_speed,
         };
         let json = match serde_json::to_string_pretty(&file) {
             Ok(json) => json,
@@ -966,6 +995,8 @@ mod tests {
             automations: vec![Automation::middle_click_enter()],
             speaker_keep_alive: false,
             speaker_device: None,
+            scroll_speed: DEFAULT_SCROLL_SPEED,
+            pointer_speed: None,
             path: PathBuf::new(),
             save_error: None,
         };
@@ -987,6 +1018,8 @@ mod tests {
             automations: vec![Automation::middle_click_enter()],
             speaker_keep_alive: true,
             speaker_device: Some("Desk Speaker".into()),
+            scroll_speed: 1.5,
+            pointer_speed: Some(2.0),
             path: path.clone(),
             save_error: None,
         };
@@ -997,6 +1030,8 @@ mod tests {
         let file: StoreFile = serde_json::from_str(&text).unwrap();
         assert!(file.speaker_keep_alive);
         assert_eq!(file.speaker_device.as_deref(), Some("Desk Speaker"));
+        assert_eq!(file.scroll_speed, 1.5);
+        assert_eq!(file.pointer_speed, Some(2.0));
         assert_eq!(file.automations.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1006,6 +1041,8 @@ mod tests {
         let file: StoreFile = serde_json::from_str(r#"{"version":1,"automations":[]}"#).unwrap();
         assert!(!file.speaker_keep_alive);
         assert!(file.speaker_device.is_none());
+        assert_eq!(file.scroll_speed, DEFAULT_SCROLL_SPEED);
+        assert!(file.pointer_speed.is_none());
     }
 
     #[test]
@@ -1020,6 +1057,25 @@ mod tests {
         assert!(store.speaker_device.is_none());
         assert!(!store.speaker_keep_alive);
         assert!(path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pointer_and_scroll_speeds_load_and_clamp() {
+        let dir =
+            std::env::temp_dir().join(format!("automations-speed-test-{}", std::process::id()));
+        let path = dir.join("automations.json");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":2,"automations":[],"speaker_keep_alive":false,"scroll_speed":9.0,"pointer_speed":9.0}"#,
+        )
+        .unwrap();
+
+        let store = Store::load_from(path, None);
+        assert_eq!(store.scroll_speed, MAX_SCROLL_SPEED);
+        assert_eq!(store.pointer_speed, Some(MAX_POINTER_SPEED));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1059,6 +1115,8 @@ mod tests {
             automations: Vec::new(),
             speaker_keep_alive: false,
             speaker_device: None,
+            scroll_speed: DEFAULT_SCROLL_SPEED,
+            pointer_speed: None,
             path: PathBuf::new(),
             save_error: None,
         };

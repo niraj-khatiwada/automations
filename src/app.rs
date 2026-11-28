@@ -8,6 +8,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme, h_flex,
     input::{InputEvent, InputState},
+    slider::{SliderEvent, SliderState},
     v_flex,
 };
 use gpui_kit::*;
@@ -15,7 +16,8 @@ use gpui_kit::*;
 use crate::bridge::{self, MouseDevice, PermissionKind};
 use crate::engine::Engine;
 use crate::model::{
-    Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MIN_LONG_PRESS_DELAY_MS, Modifiers, Store,
+    Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
+    MIN_LONG_PRESS_DELAY_MS, MIN_POINTER_SPEED, MIN_SCROLL_SPEED, Modifiers, Store,
 };
 use crate::speaker::SpeakerController;
 use crate::ui;
@@ -45,6 +47,11 @@ pub struct Automations {
     key_capture_subscription: Option<Subscription>,
     pub(crate) confirm_delete_for: Option<String>,
     pub(crate) mouse_devices: Vec<MouseDevice>,
+    pub(crate) scroll_slider: Entity<SliderState>,
+    _scroll_subscription: Subscription,
+    pub(crate) pointer_speed_slider: Entity<SliderState>,
+    _pointer_speed_subscription: Subscription,
+    pub(crate) pointer_speed_available: bool,
     pub(crate) bridge_version: String,
     last_mouse_refresh: Instant,
     last_engine_retry: Instant,
@@ -57,12 +64,48 @@ impl Automations {
         let short_capture_focus = cx.focus_handle();
         let long_capture_focus = cx.focus_handle();
         let mut engine = Engine::new();
-        engine.apply(&store.automations);
+        engine.apply(&store.automations, store.scroll_speed);
         let speaker =
             SpeakerController::new(store.speaker_keep_alive, store.speaker_device.clone());
 
         let bridge_version = bridge::version();
         let mouse_devices = bridge::mouse_devices();
+
+        let scroll_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_SCROLL_SPEED as f32)
+                .max(MAX_SCROLL_SPEED as f32)
+                .step(0.05)
+                .default_value(store.scroll_speed as f32)
+        });
+        let scroll_subscription =
+            cx.subscribe(&scroll_slider, |this, _slider, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event {
+                    this.set_scroll_speed(value.end(), cx);
+                }
+            });
+
+        let pointer_snapshot = bridge::pointer_speed();
+        let pointer_speed = store.pointer_speed.unwrap_or(pointer_snapshot.value);
+        let pointer_speed_available = pointer_snapshot.available;
+        if store.pointer_speed.is_some() && pointer_speed_available {
+            bridge::set_pointer_speed(pointer_speed);
+        }
+        let pointer_speed_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_POINTER_SPEED as f32)
+                .max(MAX_POINTER_SPEED as f32)
+                .step(0.05)
+                .default_value(pointer_speed as f32)
+        });
+        let pointer_speed_subscription = cx.subscribe(
+            &pointer_speed_slider,
+            |this, _slider, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event {
+                    this.set_pointer_speed(value.end(), cx);
+                }
+            },
+        );
 
         let page = Page::Mouse;
 
@@ -120,6 +163,11 @@ impl Automations {
             key_capture_subscription: None,
             confirm_delete_for: None,
             mouse_devices,
+            scroll_slider,
+            _scroll_subscription: scroll_subscription,
+            pointer_speed_slider,
+            _pointer_speed_subscription: pointer_speed_subscription,
+            pointer_speed_available,
             bridge_version,
             last_mouse_refresh: Instant::now(),
             last_engine_retry: Instant::now(),
@@ -137,6 +185,11 @@ impl Automations {
             let devices = bridge::mouse_devices();
             if devices != self.mouse_devices {
                 self.mouse_devices = devices;
+                let snapshot = bridge::pointer_speed();
+                self.pointer_speed_available = snapshot.available;
+                if let Some(speed) = self.store.pointer_speed {
+                    self.pointer_speed_available = bridge::set_pointer_speed(speed).available;
+                }
                 mouse_changed = true;
             }
         }
@@ -156,7 +209,7 @@ impl Automations {
         // 5s keeps a persistent failure quiet while still self-healing.
         if self.engine.permissions.can_remap()
             && !self.engine.running()
-            && self.store.enabled_count() > 0
+            && (self.store.enabled_count() > 0 || (self.store.scroll_speed - 1.0).abs() > 0.0001)
             && self.last_engine_retry.elapsed() >= Duration::from_secs(5)
         {
             self.last_engine_retry = Instant::now();
@@ -168,7 +221,30 @@ impl Automations {
     }
 
     fn sync_engine(&mut self) {
-        self.engine.apply(&self.store.automations);
+        self.engine
+            .apply(&self.store.automations, self.store.scroll_speed);
+    }
+
+    pub(crate) fn set_pointer_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        let speed =
+            ((speed as f64 * 20.0).round() / 20.0).clamp(MIN_POINTER_SPEED, MAX_POINTER_SPEED);
+        let result = bridge::set_pointer_speed(speed);
+        self.pointer_speed_available = result.available;
+        self.store.pointer_speed = Some(speed);
+        self.store.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_scroll_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        let speed =
+            ((speed as f64 * 20.0).round() / 20.0).clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+        if (self.store.scroll_speed - speed).abs() < 1e-9 {
+            return;
+        }
+        self.store.scroll_speed = speed;
+        self.store.save();
+        self.sync_engine();
+        cx.notify();
     }
 
     // ----- selection & editing -------------------------------------------------

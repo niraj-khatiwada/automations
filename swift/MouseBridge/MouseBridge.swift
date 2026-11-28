@@ -128,6 +128,17 @@ private func decodeMappings(_ text: String) -> [Mapping] {
     }
 }
 
+private func decodeScrollSpeed(_ text: String) -> Double {
+    guard
+        let data = text.data(using: .utf8),
+        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let raw = root["scroll_speed"] as? NSNumber
+    else {
+        return 1.0
+    }
+    return max(0.25, min(raw.doubleValue, 3.0))
+}
+
 // MARK: - Engine
 
 private final class MouseEngine {
@@ -146,6 +157,13 @@ private final class MouseEngine {
     private var firedTotal = 0
     private var mouseEventsSeen = 0
     private var keyPosts = 0
+    private var scrollSpeed = 1.0
+    private var scrollEventsSeen = 0
+    private var scrollEventsScaled = 0
+    private var scrollEventsContinuous = 0
+    private var lastKeyCode = 0
+    private var lastKeyDownAt: CFAbsoluteTime?
+    private var lastKeyHoldMs: Int64?
 
     // Tap thread state. `runLoop` and `tap` are only written by the tap thread
     // and read by `stop()` under the lock.
@@ -157,6 +175,10 @@ private final class MouseEngine {
 
     // Only touched by the tap thread.
     private var swallowedButtons: Set<Int> = []
+    private var scrollLineRemainderY = 0.0
+    private var scrollLineRemainderX = 0.0
+    private var scrollLineSignY = 0
+    private var scrollLineSignX = 0
 
     private struct HeldKey {
         let keyCode: CGKeyCode
@@ -188,7 +210,9 @@ private final class MouseEngine {
         clearPresses()
 
         let mappings = decodeMappings(configJSON)
-        guard !mappings.isEmpty else {
+        let scrollSpeed = decodeScrollSpeed(configJSON)
+        let scrollActive = abs(scrollSpeed - 1.0) > 0.0001
+        guard !mappings.isEmpty || scrollActive else {
             withLock {
                 engineError = "no_mappings"
                 running = false
@@ -218,6 +242,13 @@ private final class MouseEngine {
             tapDisabledCount = 0
             mouseEventsSeen = 0
             keyPosts = 0
+            self.scrollSpeed = scrollSpeed
+            scrollEventsSeen = 0
+            scrollEventsScaled = 0
+            scrollEventsContinuous = 0
+            lastKeyCode = 0
+            lastKeyDownAt = nil
+            lastKeyHoldMs = nil
             engineError = nil
             running = true
             tapActive = false
@@ -292,6 +323,7 @@ private final class MouseEngine {
             stopSignal = nil
             running = false
             tapActive = false
+            scrollSpeed = 1.0
             swallowedButtons = []
         }
     }
@@ -302,6 +334,7 @@ private final class MouseEngine {
         let mask =
             (CGEventMask(1) << CGEventType.otherMouseDown.rawValue)
             | (CGEventMask(1) << CGEventType.otherMouseUp.rawValue)
+            | (CGEventMask(1) << CGEventType.scrollWheel.rawValue)
 
         debugLog("creating event tap, mask=\(mask)")
         guard
@@ -418,9 +451,106 @@ private final class MouseEngine {
             let shouldSwallow = withLock { swallowedButtons.remove(button) != nil }
             return shouldSwallow ? nil : Unmanaged.passUnretained(event)
 
+        case .scrollWheel:
+            return handleScroll(event)
+
         default:
             return Unmanaged.passUnretained(event)
         }
+    }
+
+    /// Scale discrete wheel events. Continuous events come from the built-in
+    /// trackpad (and Magic Mouse), so they are passed through untouched.
+    private func handleScroll(_ event: CGEvent) -> Unmanaged<CGEvent>? {
+        let continuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
+        let speed = withLock { scrollSpeed }
+
+        withLock {
+            scrollEventsSeen += 1
+            if continuous {
+                scrollEventsContinuous += 1
+            }
+        }
+
+        guard !continuous, abs(speed - 1.0) > 0.0001 else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let pointY = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+        let pointX = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+        let fixedY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        let fixedX = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
+        let lineY = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        let lineX = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
+
+        guard
+            pointY != 0 || pointX != 0 || fixedY != 0 || fixedX != 0
+                || lineY != 0 || lineX != 0
+        else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        event.setDoubleValueField(
+            .scrollWheelEventPointDeltaAxis1,
+            value: pointY * speed
+        )
+        event.setDoubleValueField(
+            .scrollWheelEventPointDeltaAxis2,
+            value: pointX * speed
+        )
+        event.setDoubleValueField(
+            .scrollWheelEventFixedPtDeltaAxis1,
+            value: fixedY * speed
+        )
+        event.setDoubleValueField(
+            .scrollWheelEventFixedPtDeltaAxis2,
+            value: fixedX * speed
+        )
+
+        let scaledLineY = scaledLineDelta(
+            lineY,
+            speed: speed,
+            remainder: &scrollLineRemainderY,
+            lastSign: &scrollLineSignY
+        )
+        let scaledLineX = scaledLineDelta(
+            lineX,
+            speed: speed,
+            remainder: &scrollLineRemainderX,
+            lastSign: &scrollLineSignX
+        )
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: scaledLineY)
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: scaledLineX)
+
+        withLock { scrollEventsScaled += 1 }
+        debugLog(
+            "scaled scroll point=(\(pointY),\(pointX)) -> (\(pointY * speed),\(pointX * speed)) line=(\(lineY),\(lineX)) -> (\(scaledLineY),\(scaledLineX)) speed=\(speed)"
+        )
+        return Unmanaged.passUnretained(event)
+    }
+
+    /// Integer line deltas cannot represent 0.5 of a notch, so carry the
+    /// fraction to the next event. A direction change starts a fresh carry.
+    private func scaledLineDelta(
+        _ delta: Int64,
+        speed: Double,
+        remainder: inout Double,
+        lastSign: inout Int
+    ) -> Int64 {
+        guard delta != 0 else {
+            remainder = 0
+            lastSign = 0
+            return 0
+        }
+        let sign = delta > 0 ? 1 : -1
+        if sign != lastSign {
+            remainder = 0
+            lastSign = sign
+        }
+        let scaled = Double(delta) * speed + remainder
+        let whole = scaled.rounded(.towardZero)
+        remainder = scaled - whole
+        return Int64(whole)
     }
 
     private func recordFire(_ mapping: Mapping) {
@@ -531,6 +661,7 @@ private final class MouseEngine {
 
         pressModifiers(for: flags, source: source)
         down.post(tap: .cghidEventTap)
+        withLock { lastKeyDownAt = CFAbsoluteTimeGetCurrent() }
         countKeyPost(keyCode, flags: flags, held: true)
     }
 
@@ -546,6 +677,12 @@ private final class MouseEngine {
         let up = keyEvent(source: source, keyCode: keyCode, keyDown: false, flags: flags)
         up?.post(tap: .cghidEventTap)
         releaseModifiers(for: flags, source: source)
+        withLock {
+            if let downAt = lastKeyDownAt {
+                lastKeyHoldMs = Int64((CFAbsoluteTimeGetCurrent() - downAt) * 1000)
+                lastKeyDownAt = nil
+            }
+        }
         debugLog("released keyCode=\(keyCode) flags=\(flags.rawValue)")
     }
 
@@ -607,6 +744,7 @@ private final class MouseEngine {
     private func countKeyPost(_ keyCode: CGKeyCode, flags: CGEventFlags, held: Bool = false) {
         withLock {
             keyPosts += 1
+            lastKeyCode = Int(keyCode)
             if engineError == "post_events_denied" {
                 engineError = nil
             }
@@ -633,6 +771,12 @@ private final class MouseEngine {
                 "tap_disabled_count": tapDisabledCount,
                 "mouse_events_seen": mouseEventsSeen,
                 "key_posts": keyPosts,
+                "scroll_speed": scrollSpeed,
+                "scroll_events_seen": scrollEventsSeen,
+                "scroll_events_scaled": scrollEventsScaled,
+                "scroll_events_continuous": scrollEventsContinuous,
+                "last_key_code": lastKeyCode,
+                "last_key_hold_ms": lastKeyHoldMs ?? 0,
             ]
             if let engineError {
                 payload["error"] = engineError

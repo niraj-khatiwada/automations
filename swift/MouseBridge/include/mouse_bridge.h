@@ -21,13 +21,21 @@ const char *mb_request_permission(int kind);
 void mb_open_settings(int kind);
 
 /// Starts (or replaces) the engine. The config is
-/// {"mappings":[{"id":str,"button":int,"key_code":int,"flags":int,"swallow":bool}]}.
+/// {"mappings":[{"id":str,"button":int,"key_code":int,"flags":int,"swallow":bool}],
+///  "scroll_speed":double}. A scroll speed other than 1.0 keeps the tap running
+/// even when there are no mappings. Only non-continuous wheel events are scaled.
 const char *mb_engine_start(const char *config_json);
 
 const char *mb_engine_stop(void);
 
 /// Live engine state. See `BridgeStatus` in src/bridge.rs.
 const char *mb_engine_status(void);
+
+/// {"available":bool,"value":double} for the external mouse.
+const char *mb_pointer_speed(void);
+
+/// Live-set the external mouse pointer speed (0.0–3.0). Trackpads are untouched.
+const char *mb_set_pointer_speed(double speed);
 
 void mb_free(char *pointer);
 
