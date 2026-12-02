@@ -35,6 +35,9 @@ Today the **Mouse** and **Speaker** sections are live. **Keyboard** and
 - **Menu bar:** closing the main window hides it and keeps Automations running
   from a bolt status item. Open the window or quit from that menu. Mouse
   automations and the Speaker timer keep running while hidden.
+- **Start at login:** the Settings page can register Automations as a macOS
+  login item, so it opens automatically after you log in. The option reads the
+  live OS state and points you to Login Items when macOS asks for approval.
 - **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
   minutes. The output list comes from macOS at runtime; no model name is built
   into the app. It only runs when the chosen speaker is the default output and
@@ -145,6 +148,7 @@ src/
     mouse.rs     Mouse page, overview panel, mapping editor
     speaker.rs   Speaker page, speaker cards, keep-alive panel
     permissions.rs
+    settings.rs  app preferences such as start at login
 swift/
   MouseBridge/   event tap, pointer/scroll speed, permissions, keys, HID, menu bar
   Tests/         end-to-end harness (buttons, long press, scroll scaling)
@@ -200,6 +204,13 @@ Hiding the window does not stop the app: the global event tap and the Speaker
 keep-alive timer stay alive. There is no launch agent. macOS' transparent app
 lifecycle quit is refused while the app is running in the background; normal
 logout, restart, shutdown and the explicit Quit still work.
+
+**Start at login** lives on the **Settings** page. It uses `SMAppService.mainApp`,
+so macOS keeps the registration and the switch reflects the live state. It
+needs the signed app bundle (`make app` or `make app.debug`) on macOS 13 or
+later; a plain `cargo run` binary cannot register itself. If macOS asks for
+approval, the settings page opens **System Settings → General → Login Items**
+for you. Turning it off removes the login item immediately.
 
 Type-check and unit tests:
 

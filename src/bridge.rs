@@ -146,6 +146,25 @@ pub struct PointerSpeedStatus {
     pub applied: u64,
 }
 
+/// Whether macOS will open the app after the user logs in.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct LaunchAtLoginStatus {
+    /// The app is a signed bundle and the OS supports login items.
+    #[serde(default)]
+    pub supported: bool,
+    /// Running from an `.app` rather than a plain `cargo run` binary.
+    #[serde(default)]
+    pub bundled: bool,
+    /// Registered as a login item or waiting for the user's approval.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Registered, but macOS needs the user to allow it in System Settings.
+    #[serde(default)]
+    pub requires_approval: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Default, Deserialize)]
 struct MouseDeviceList {
     #[serde(default)]
@@ -226,6 +245,18 @@ pub fn set_pointer_speed(speed: f64) -> PointerSpeedStatus {
     imp::set_pointer_speed(speed)
 }
 
+pub fn launch_at_login() -> LaunchAtLoginStatus {
+    imp::launch_at_login()
+}
+
+pub fn set_launch_at_login(enabled: bool) -> LaunchAtLoginStatus {
+    imp::set_launch_at_login(enabled)
+}
+
+pub fn open_login_items_settings() {
+    imp::open_login_items_settings()
+}
+
 /// Install the menu bar item. Safe to call more than once.
 pub fn install_menu_bar(app_name: &str) {
     imp::install_menu_bar(app_name);
@@ -250,8 +281,8 @@ mod imp {
     use serde::de::DeserializeOwned;
 
     use super::{
-        AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
-        Permissions, PointerSpeedStatus,
+        AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
+        PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -259,6 +290,9 @@ mod imp {
         fn mb_permissions() -> *mut c_char;
         fn mb_request_permission(kind: i32) -> *mut c_char;
         fn mb_open_settings(kind: i32);
+        fn mb_launch_at_login_status() -> *mut c_char;
+        fn mb_set_launch_at_login(enabled: i32) -> *mut c_char;
+        fn mb_open_login_items_settings();
         fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
         fn mb_engine_stop() -> *mut c_char;
         fn mb_engine_status() -> *mut c_char;
@@ -336,6 +370,20 @@ mod imp {
         parse(take_string(unsafe { mb_set_pointer_speed(speed) }))
     }
 
+    pub fn launch_at_login() -> LaunchAtLoginStatus {
+        parse(take_string(unsafe { mb_launch_at_login_status() }))
+    }
+
+    pub fn set_launch_at_login(enabled: bool) -> LaunchAtLoginStatus {
+        parse(take_string(unsafe {
+            mb_set_launch_at_login(if enabled { 1 } else { 0 })
+        }))
+    }
+
+    pub fn open_login_items_settings() {
+        unsafe { mb_open_login_items_settings() };
+    }
+
     pub fn install_menu_bar(app_name: &str) {
         let name = CString::new(app_name).unwrap_or_default();
         unsafe { mb_menu_bar_install(name.as_ptr()) };
@@ -353,8 +401,8 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::{
-        AudioStatus, EngineConfig, EngineStatus, MouseDevice, MouseDeviceList, PermissionKind,
-        Permissions, PointerSpeedStatus,
+        AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
+        PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -404,6 +452,16 @@ mod imp {
     pub fn set_pointer_speed(_speed: f64) -> PointerSpeedStatus {
         PointerSpeedStatus::default()
     }
+
+    pub fn launch_at_login() -> LaunchAtLoginStatus {
+        LaunchAtLoginStatus::default()
+    }
+
+    pub fn set_launch_at_login(_enabled: bool) -> LaunchAtLoginStatus {
+        LaunchAtLoginStatus::default()
+    }
+
+    pub fn open_login_items_settings() {}
 
     pub fn install_menu_bar(_app_name: &str) {}
 
@@ -479,6 +537,32 @@ mod tests {
         };
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains("\"scroll_speed\":2.0"));
+    }
+
+    #[test]
+    fn launch_at_login_snapshot_parses() {
+        let raw = r#"{
+            "supported": true,
+            "bundled": true,
+            "enabled": true,
+            "requires_approval": true
+        }"#;
+        let status: LaunchAtLoginStatus = serde_json::from_str(raw).unwrap();
+        assert!(status.supported);
+        assert!(status.enabled);
+        assert!(status.requires_approval);
+        assert!(status.error.is_none());
+
+        let raw = r#"{
+            "supported": false,
+            "bundled": false,
+            "enabled": false,
+            "error": "operation not permitted"
+        }"#;
+        let status: LaunchAtLoginStatus = serde_json::from_str(raw).unwrap();
+        assert!(!status.supported);
+        assert!(!status.bundled);
+        assert_eq!(status.error.as_deref(), Some("operation not permitted"));
     }
 
     #[test]

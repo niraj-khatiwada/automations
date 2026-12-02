@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::bridge::{self, MouseDevice, PermissionKind};
+use crate::bridge::{self, LaunchAtLoginStatus, MouseDevice, PermissionKind};
 use crate::engine::Engine;
 use crate::model::{
     Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
@@ -27,6 +27,7 @@ pub enum Page {
     Mouse,
     Speaker,
     Permissions,
+    Settings,
 }
 
 pub struct Automations {
@@ -53,7 +54,9 @@ pub struct Automations {
     _pointer_speed_subscription: Subscription,
     pub(crate) pointer_speed_available: bool,
     pub(crate) bridge_version: String,
+    pub(crate) launch_at_login: LaunchAtLoginStatus,
     last_mouse_refresh: Instant,
+    last_login_refresh: Instant,
     last_engine_retry: Instant,
     _window_closed: Option<Subscription>,
 }
@@ -70,6 +73,7 @@ impl Automations {
 
         let bridge_version = bridge::version();
         let mouse_devices = bridge::mouse_devices();
+        let launch_at_login = bridge::launch_at_login();
 
         let scroll_slider = cx.new(|_| {
             SliderState::new()
@@ -169,7 +173,9 @@ impl Automations {
             _pointer_speed_subscription: pointer_speed_subscription,
             pointer_speed_available,
             bridge_version,
+            launch_at_login,
             last_mouse_refresh: Instant::now(),
+            last_login_refresh: Instant::now(),
             last_engine_retry: Instant::now(),
             _window_closed: Some(window_closed),
         }
@@ -195,10 +201,22 @@ impl Automations {
         }
 
         let refresh = self.engine.refresh();
+        let mut settings_changed = false;
+        if self.page == Page::Settings
+            && self.last_login_refresh.elapsed() >= Duration::from_secs(2)
+        {
+            self.last_login_refresh = Instant::now();
+            let status = bridge::launch_at_login();
+            if status != self.launch_at_login {
+                self.launch_at_login = status;
+                settings_changed = true;
+            }
+        }
         let mut changed = refresh.permissions_changed
             || refresh.status_changed
             || speaker_changed
-            || mouse_changed;
+            || mouse_changed
+            || settings_changed;
 
         if refresh.became_trusted {
             self.sync_engine();
@@ -374,8 +392,23 @@ impl Automations {
         cx.notify();
     }
 
+    pub(crate) fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.launch_at_login = bridge::set_launch_at_login(enabled);
+        self.last_login_refresh = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn open_login_items(&mut self, cx: &mut Context<Self>) {
+        bridge::open_login_items_settings();
+        cx.notify();
+    }
+
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        if page == Page::Settings {
+            self.launch_at_login = bridge::launch_at_login();
+            self.last_login_refresh = Instant::now();
+        }
         if page != Page::Mouse {
             self.selected = None;
             self.name_input = None;
@@ -609,6 +642,7 @@ impl Automations {
         let mouse_active = self.page == Page::Mouse;
         let speaker_active = self.page == Page::Speaker;
         let permissions_active = self.page == Page::Permissions;
+        let settings_active = self.page == Page::Settings;
         let enabled = self.store.enabled_count();
         let total = self.store.automations.len();
 
@@ -686,6 +720,15 @@ impl Automations {
                                 permissions_active,
                                 false,
                                 cx.listener(|this, _, _, cx| this.set_page(Page::Permissions, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-settings",
+                                "Settings",
+                                IconName::Settings,
+                                settings_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Settings, cx)),
                                 cx,
                             )),
                     ),
@@ -775,6 +818,7 @@ impl Automations {
             Page::Mouse => self.mouse_page(cx).into_any_element(),
             Page::Speaker => self.speaker_page(cx).into_any_element(),
             Page::Permissions => self.permissions_page(cx).into_any_element(),
+            Page::Settings => self.settings_page(cx).into_any_element(),
         }
     }
 
@@ -784,6 +828,7 @@ impl Automations {
             Page::Mouse => Some(self.mouse_details(cx).into_any_element()),
             Page::Speaker => Some(self.speaker_details(cx).into_any_element()),
             Page::Permissions => None,
+            Page::Settings => None,
         }
     }
 

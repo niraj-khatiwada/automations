@@ -20,6 +20,16 @@ const char *mb_request_permission(int kind);
 /// kind: 0 = accessibility, 1 = input monitoring.
 void mb_open_settings(int kind);
 
+/// {"supported":bool,"bundled":bool,"enabled":bool,
+///  "requires_approval":bool,"error":str?}
+const char *mb_launch_at_login_status(void);
+
+/// enabled: 0 = unregister, 1 = register. Returns the status snapshot above.
+const char *mb_set_launch_at_login(int enabled);
+
+/// Opens System Settings → General → Login Items.
+void mb_open_login_items_settings(void);
+
 /// Starts (or replaces) the engine. The config is
 /// {"mappings":[{"id":str,"button":int,"key_code":int,"flags":int,"swallow":bool}],
 ///  "scroll_speed":double}. A scroll speed other than 1.0 keeps the tap running
