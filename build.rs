@@ -14,6 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=swift/MouseBridge/LaunchAtLogin.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/MenuBar.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/MouseDevices.swift");
+    println!("cargo:rerun-if-changed=swift/MouseBridge/OrcaStatusBar.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/PointerSpeed.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/include/mouse_bridge.h");
     println!("cargo:rerun-if-changed=build.rs");
@@ -29,6 +30,7 @@ fn main() {
     let launch_at_login = manifest.join("swift/MouseBridge/LaunchAtLogin.swift");
     let menu_bar = manifest.join("swift/MouseBridge/MenuBar.swift");
     let mouse_devices = manifest.join("swift/MouseBridge/MouseDevices.swift");
+    let orca_status_bar = manifest.join("swift/MouseBridge/OrcaStatusBar.swift");
     let pointer_speed = manifest.join("swift/MouseBridge/PointerSpeed.swift");
     let library = out_dir.join("libMouseBridge.a");
 
@@ -47,6 +49,7 @@ fn main() {
         .arg(&launch_at_login)
         .arg(&menu_bar)
         .arg(&mouse_devices)
+        .arg(&orca_status_bar)
         .arg(&pointer_speed)
         .status()
         .unwrap_or_else(|error| {

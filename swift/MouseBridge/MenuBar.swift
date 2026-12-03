@@ -24,11 +24,13 @@ private final class MenuBarController: NSObject {
     private var statusItem: NSStatusItem?
     private var mainWindow: NSWindow?
     private var appName = "Automations"
+    private var iconVisible = true
     private var quitting = false
     private var activity: NSObjectProtocol?
 
     func install(appName: String) {
-        if statusItem != nil {
+        if let statusItem {
+            statusItem.isVisible = iconVisible
             return
         }
         self.appName = appName
@@ -57,6 +59,11 @@ private final class MenuBarController: NSObject {
         )
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // Automations owns a second, optional status item for Orca. Without
+        // explicit names macOS auto-assigns generic Item-N slots and can clear
+        // this item's state when the Orca item is removed or toggled.
+        item.autosaveName = "\(Bundle.main.bundleIdentifier ?? "ai-automations").menu-bar"
+        item.isVisible = iconVisible
         if let button = item.button {
             button.image = Self.boltImage()
             button.image?.isTemplate = true
@@ -111,7 +118,17 @@ private final class MenuBarController: NSObject {
         quitting = true
     }
 
-    @objc private func openWindow(_ sender: Any?) {
+    func setIconVisible(_ visible: Bool) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.setIconVisible(visible) }
+            return
+        }
+        iconVisible = visible
+        statusItem?.isVisible = visible
+        menuLog("icon visible=\(visible)")
+    }
+
+    @objc func openWindow(_ sender: Any?) {
         menuLog("open")
         NSApp.setActivationPolicy(.regular)
         if let window = appWindow() {
@@ -188,6 +205,18 @@ private final class MenuBarController: NSObject {
     }
 }
 
+/// Opens the main window. The Orca status menu uses this as a fallback when
+/// the main Automations menu bar icon is hidden.
+func openAutomationsWindow() {
+    if Thread.isMainThread {
+        MenuBarController.shared.openWindow(nil)
+    } else {
+        DispatchQueue.main.async {
+            MenuBarController.shared.openWindow(nil)
+        }
+    }
+}
+
 @_cdecl("mb_menu_bar_install")
 public func mbMenuBarInstall(_ appName: UnsafePointer<CChar>?) {
     let name = appName.map { String(cString: $0) } ?? "Automations"
@@ -198,6 +227,11 @@ public func mbMenuBarInstall(_ appName: UnsafePointer<CChar>?) {
             MenuBarController.shared.install(appName: name)
         }
     }
+}
+
+@_cdecl("mb_set_menu_bar_icon")
+public func mbSetMenuBarIcon(_ visible: Int32) {
+    MenuBarController.shared.setIconVisible(visible != 0)
 }
 
 /// Returns 1 when the window was hidden and the close should be cancelled.

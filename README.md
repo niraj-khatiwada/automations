@@ -7,8 +7,8 @@ home for every workflow that makes the day lighter.
 Some automations lean on AI; many are just a mouse remap, a keyboard shortcut,
 or a small script. They all live in the same library here.
 
-Today the **Mouse** and **Speaker** sections are live. **Keyboard** and
-**Shortcuts** are next in the same shell.
+Today the **Mouse**, **Speaker**, and **Orca** sections are live. **Keyboard**
+and **Shortcuts** are next in the same shell.
 
 ## What works
 
@@ -33,11 +33,24 @@ Today the **Mouse** and **Speaker** sections are live. **Keyboard** and
 - The app asks for the macOS permissions it needs, checks them live, and starts
   the engine automatically once access is granted.
 - **Menu bar:** closing the main window hides it and keeps Automations running
-  from a bolt status item. Open the window or quit from that menu. Mouse
-  automations and the Speaker timer keep running while hidden.
+  from a bolt status item. Open the window or quit from that menu. The bolt can
+  be turned off in Settings if you prefer the Orca icon; the Orca menu can
+  reopen Automations as a fallback. Mouse automations and the Speaker timer keep
+  running while hidden.
 - **Start at login:** the Settings page can register Automations as a macOS
   login item, so it opens automatically after you log in. The option reads the
   live OS state and points you to Login Items when macOS asks for approval.
+- **Orca menu bar status:** the Orca page can add an Automations-owned menu bar
+  icon with the Orca glyph. It tints red when an agent needs you or failed,
+  amber while agents work, green after a completed turn you have not seen, and
+  back to normal when you focus Orca. Its menu offers Open Automations, Open
+  Orca, and Quit Orca.
+  An optional **Only show on agent activity** mode keeps the icon hidden until
+  an agent starts working or needs you, then hides it again after you focus
+  Orca once nothing is running. Focusing Orca also clears red and green once
+  nothing is running. A **Show failed turns in red** switch can ignore chat
+  failures entirely without deleting the workspace. This is separate from
+  Orca's own menu bar icon, which macOS will not let another process recolor.
 - **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
   minutes. The output list comes from macOS at runtime; no model name is built
   into the app. It only runs when the chosen speaker is the default output and
@@ -147,10 +160,12 @@ src/
   views/
     mouse.rs     Mouse page, overview panel, mapping editor
     speaker.rs   Speaker page, speaker cards, keep-alive panel
+    orca.rs      Orca page and menu bar status controls
     permissions.rs
     settings.rs  app preferences such as start at login
 swift/
-  MouseBridge/   event tap, pointer/scroll speed, permissions, keys, HID, menu bar
+  MouseBridge/   event tap, pointer/scroll speed, permissions, keys, HID, menu bar,
+                 Orca status item
   Tests/         end-to-end harness (buttons, long press, scroll scaling)
 ```
 

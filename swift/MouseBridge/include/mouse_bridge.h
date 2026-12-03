@@ -30,6 +30,21 @@ const char *mb_set_launch_at_login(int enabled);
 /// Opens System Settings → General → Login Items.
 void mb_open_login_items_settings(void);
 
+/// {"installed":bool,"enabled":bool,"activity_only":bool,"visible":bool,
+///  "running":bool,"state":str,"summary":str,"error":str?}
+const char *mb_orca_menu_bar_status(void);
+
+/// enabled/activity_only: 0 or 1. Returns the status snapshot above.
+const char *mb_set_orca_menu_bar(int enabled, int activity_only);
+
+/// show: 0 or 1. Returns the status snapshot above.
+const char *mb_set_orca_show_errors(int show);
+
+void mb_open_orca(void);
+
+/// Shows or hides the main Automations menu bar icon. 1 = visible, 0 = hidden.
+void mb_set_menu_bar_icon(int visible);
+
 /// Starts (or replaces) the engine. The config is
 /// {"mappings":[{"id":str,"button":int,"key_code":int,"flags":int,"swallow":bool}],
 ///  "scroll_speed":double}. A scroll speed other than 1.0 keeps the tap running

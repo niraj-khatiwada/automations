@@ -647,6 +647,19 @@ struct StoreFile {
     /// means the app leaves macOS' current mouse speed alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pointer_speed: Option<f64>,
+    /// Show the main Automations icon in the menu bar. Older files default to
+    /// on so the app keeps its existing menu bar presence.
+    #[serde(default = "default_true")]
+    menu_bar_icon: bool,
+    /// Show the Orca agent status item in the menu bar.
+    #[serde(default)]
+    orca_menu_bar: bool,
+    /// Keep the Orca item hidden until an agent starts working or needs help.
+    #[serde(default)]
+    orca_menu_bar_activity_only: bool,
+    /// Count failed or interrupted Orca turns as needing attention.
+    #[serde(default = "default_true")]
+    orca_menu_bar_show_errors: bool,
 }
 
 pub struct Store {
@@ -655,6 +668,10 @@ pub struct Store {
     pub speaker_device: Option<String>,
     pub scroll_speed: f64,
     pub pointer_speed: Option<f64>,
+    pub menu_bar_icon: bool,
+    pub orca_menu_bar: bool,
+    pub orca_menu_bar_activity_only: bool,
+    pub orca_menu_bar_show_errors: bool,
     path: PathBuf,
     pub save_error: Option<String>,
 }
@@ -678,6 +695,10 @@ impl Store {
             speaker_device: None,
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
+            menu_bar_icon: true,
+            orca_menu_bar: false,
+            orca_menu_bar_activity_only: false,
+            orca_menu_bar_show_errors: true,
             path,
             save_error: None,
         };
@@ -703,6 +724,10 @@ impl Store {
                         store.pointer_speed = file
                             .pointer_speed
                             .map(|speed| speed.clamp(MIN_POINTER_SPEED, MAX_POINTER_SPEED));
+                        store.menu_bar_icon = file.menu_bar_icon;
+                        store.orca_menu_bar = file.orca_menu_bar;
+                        store.orca_menu_bar_activity_only = file.orca_menu_bar_activity_only;
+                        store.orca_menu_bar_show_errors = file.orca_menu_bar_show_errors;
                         if version < STORE_VERSION {
                             migrate_v1_to_v2(&mut store.automations);
                         }
@@ -751,6 +776,10 @@ impl Store {
             speaker_device: self.speaker_device.clone(),
             scroll_speed: self.scroll_speed,
             pointer_speed: self.pointer_speed,
+            menu_bar_icon: self.menu_bar_icon,
+            orca_menu_bar: self.orca_menu_bar,
+            orca_menu_bar_activity_only: self.orca_menu_bar_activity_only,
+            orca_menu_bar_show_errors: self.orca_menu_bar_show_errors,
         };
         let json = match serde_json::to_string_pretty(&file) {
             Ok(json) => json,
@@ -997,6 +1026,10 @@ mod tests {
             speaker_device: None,
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
+            menu_bar_icon: true,
+            orca_menu_bar: false,
+            orca_menu_bar_activity_only: false,
+            orca_menu_bar_show_errors: true,
             path: PathBuf::new(),
             save_error: None,
         };
@@ -1020,6 +1053,10 @@ mod tests {
             speaker_device: Some("Desk Speaker".into()),
             scroll_speed: 1.5,
             pointer_speed: Some(2.0),
+            menu_bar_icon: false,
+            orca_menu_bar: true,
+            orca_menu_bar_activity_only: true,
+            orca_menu_bar_show_errors: false,
             path: path.clone(),
             save_error: None,
         };
@@ -1032,6 +1069,10 @@ mod tests {
         assert_eq!(file.speaker_device.as_deref(), Some("Desk Speaker"));
         assert_eq!(file.scroll_speed, 1.5);
         assert_eq!(file.pointer_speed, Some(2.0));
+        assert!(!file.menu_bar_icon);
+        assert!(file.orca_menu_bar);
+        assert!(file.orca_menu_bar_activity_only);
+        assert!(!file.orca_menu_bar_show_errors);
         assert_eq!(file.automations.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1043,6 +1084,10 @@ mod tests {
         assert!(file.speaker_device.is_none());
         assert_eq!(file.scroll_speed, DEFAULT_SCROLL_SPEED);
         assert!(file.pointer_speed.is_none());
+        assert!(file.menu_bar_icon);
+        assert!(!file.orca_menu_bar);
+        assert!(!file.orca_menu_bar_activity_only);
+        assert!(file.orca_menu_bar_show_errors);
     }
 
     #[test]
@@ -1056,6 +1101,8 @@ mod tests {
         assert!(store.automations.is_empty());
         assert!(store.speaker_device.is_none());
         assert!(!store.speaker_keep_alive);
+        assert!(store.menu_bar_icon);
+        assert!(store.orca_menu_bar_show_errors);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1117,6 +1164,10 @@ mod tests {
             speaker_device: None,
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
+            menu_bar_icon: true,
+            orca_menu_bar: false,
+            orca_menu_bar_activity_only: false,
+            orca_menu_bar_show_errors: true,
             path: PathBuf::new(),
             save_error: None,
         };

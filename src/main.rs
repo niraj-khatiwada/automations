@@ -14,6 +14,13 @@ use gpui_kit::*;
 
 actions!(automations, [Quit]);
 
+fn system_theme_mode(appearance: WindowAppearance) -> ThemeMode {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+        _ => ThemeMode::Light,
+    }
+}
+
 fn main() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 
@@ -21,11 +28,7 @@ fn main() {
         gpui_kit::init(cx);
 
         // Follow the Mac's appearance instead of hard-coding a theme.
-        let mode = match cx.window_appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
-            _ => ThemeMode::Light,
-        };
-        Theme::change(mode, None, cx);
+        Theme::change(system_theme_mode(cx.window_appearance()), None, cx);
 
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| {
@@ -40,7 +43,7 @@ fn main() {
         }]);
 
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        let (window_handle, _view) = gpui_kit::open_window(
+        let (window_handle, view) = gpui_kit::open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(APP_NAME.into()),
@@ -64,6 +67,19 @@ fn main() {
                 window.on_window_should_close(cx, |_, _| !bridge::hide_window());
             })
             .expect("failed to install the close behavior");
+
+        // Keep the theme in sync while the app is open, not only at launch.
+        let appearance_subscription = window_handle
+            .update(cx, |_, window, _| {
+                window.observe_window_appearance(|window, cx| {
+                    Theme::change(system_theme_mode(window.appearance()), Some(window), cx);
+                })
+            })
+            .expect("failed to install the appearance observer");
+        view.update(cx, |view, _| {
+            view.set_appearance_subscription(appearance_subscription);
+        });
+
         bridge::install_menu_bar(APP_NAME);
 
         cx.activate(true);

@@ -165,6 +165,50 @@ pub struct LaunchAtLoginStatus {
     pub error: Option<String>,
 }
 
+/// State of the optional Orca menu bar item owned by Automations.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct OrcaMenuBarStatus {
+    /// Orca.app and its CLI were found on this Mac.
+    #[serde(default)]
+    pub installed: bool,
+    /// The user asked for the Automations-owned Orca item.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Keep the item hidden until an agent starts working or needs help.
+    #[serde(default)]
+    pub activity_only: bool,
+    /// Count failed or interrupted turns as needing attention.
+    #[serde(default)]
+    pub show_errors: bool,
+    /// Whether the menu bar item is currently visible.
+    #[serde(default)]
+    pub visible: bool,
+    /// Orca is running and can be queried.
+    #[serde(default)]
+    pub running: bool,
+    /// One of idle, working, done, or needs.
+    #[serde(default)]
+    pub state: String,
+    /// Human-readable line, e.g. "Orca: 2 working".
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl OrcaMenuBarStatus {
+    /// Label for the status pill on the Orca page.
+    #[cfg(test)]
+    pub fn state_label(&self) -> &'static str {
+        match self.state.as_str() {
+            "needs" => "Needs you",
+            "done" => "Completed",
+            "working" => "Working",
+            _ => "Idle",
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct MouseDeviceList {
     #[serde(default)]
@@ -257,9 +301,30 @@ pub fn open_login_items_settings() {
     imp::open_login_items_settings()
 }
 
+pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
+    imp::orca_menu_bar_status()
+}
+
+pub fn set_orca_menu_bar(enabled: bool, activity_only: bool) -> OrcaMenuBarStatus {
+    imp::set_orca_menu_bar(enabled, activity_only)
+}
+
+pub fn set_orca_show_errors(show: bool) -> OrcaMenuBarStatus {
+    imp::set_orca_show_errors(show)
+}
+
+pub fn open_orca() {
+    imp::open_orca()
+}
+
 /// Install the menu bar item. Safe to call more than once.
 pub fn install_menu_bar(app_name: &str) {
     imp::install_menu_bar(app_name);
+}
+
+/// Show or hide the main Automations icon in the menu bar.
+pub fn set_menu_bar_icon(visible: bool) {
+    imp::set_menu_bar_icon(visible);
 }
 
 /// Hide the main window for the menu bar. Returns true when the close should be
@@ -282,7 +347,7 @@ mod imp {
 
     use super::{
         AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
-        PermissionKind, Permissions, PointerSpeedStatus,
+        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -293,6 +358,10 @@ mod imp {
         fn mb_launch_at_login_status() -> *mut c_char;
         fn mb_set_launch_at_login(enabled: i32) -> *mut c_char;
         fn mb_open_login_items_settings();
+        fn mb_orca_menu_bar_status() -> *mut c_char;
+        fn mb_set_orca_menu_bar(enabled: i32, activity_only: i32) -> *mut c_char;
+        fn mb_set_orca_show_errors(show: i32) -> *mut c_char;
+        fn mb_open_orca();
         fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
         fn mb_engine_stop() -> *mut c_char;
         fn mb_engine_status() -> *mut c_char;
@@ -301,6 +370,7 @@ mod imp {
         fn mb_pointer_speed() -> *mut c_char;
         fn mb_set_pointer_speed(speed: f64) -> *mut c_char;
         fn mb_menu_bar_install(app_name: *const c_char);
+        fn mb_set_menu_bar_icon(visible: i32);
         fn mb_menu_bar_hide() -> i32;
         fn mb_menu_bar_begin_quit();
         fn mb_free(pointer: *mut c_char);
@@ -384,9 +454,36 @@ mod imp {
         unsafe { mb_open_login_items_settings() };
     }
 
+    pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
+        parse(take_string(unsafe { mb_orca_menu_bar_status() }))
+    }
+
+    pub fn set_orca_menu_bar(enabled: bool, activity_only: bool) -> OrcaMenuBarStatus {
+        parse(take_string(unsafe {
+            mb_set_orca_menu_bar(
+                if enabled { 1 } else { 0 },
+                if activity_only { 1 } else { 0 },
+            )
+        }))
+    }
+
+    pub fn set_orca_show_errors(show: bool) -> OrcaMenuBarStatus {
+        parse(take_string(unsafe {
+            mb_set_orca_show_errors(if show { 1 } else { 0 })
+        }))
+    }
+
+    pub fn open_orca() {
+        unsafe { mb_open_orca() };
+    }
+
     pub fn install_menu_bar(app_name: &str) {
         let name = CString::new(app_name).unwrap_or_default();
         unsafe { mb_menu_bar_install(name.as_ptr()) };
+    }
+
+    pub fn set_menu_bar_icon(visible: bool) {
+        unsafe { mb_set_menu_bar_icon(if visible { 1 } else { 0 }) };
     }
 
     pub fn hide_window() -> bool {
@@ -402,7 +499,7 @@ mod imp {
 mod imp {
     use super::{
         AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
-        PermissionKind, Permissions, PointerSpeedStatus,
+        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -463,7 +560,23 @@ mod imp {
 
     pub fn open_login_items_settings() {}
 
+    pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
+        OrcaMenuBarStatus::default()
+    }
+
+    pub fn set_orca_menu_bar(_enabled: bool, _activity_only: bool) -> OrcaMenuBarStatus {
+        OrcaMenuBarStatus::default()
+    }
+
+    pub fn set_orca_show_errors(_show: bool) -> OrcaMenuBarStatus {
+        OrcaMenuBarStatus::default()
+    }
+
+    pub fn open_orca() {}
+
     pub fn install_menu_bar(_app_name: &str) {}
+
+    pub fn set_menu_bar_icon(_visible: bool) {}
 
     pub fn hide_window() -> bool {
         false
@@ -563,6 +676,32 @@ mod tests {
         assert!(!status.supported);
         assert!(!status.bundled);
         assert_eq!(status.error.as_deref(), Some("operation not permitted"));
+    }
+
+    #[test]
+    fn orca_menu_bar_snapshot_parses() {
+        let raw = r#"{
+            "installed": true,
+            "enabled": true,
+            "activity_only": true,
+            "show_errors": true,
+            "visible": true,
+            "running": true,
+            "state": "needs",
+            "summary": "1 agent needs you · 2 agents working",
+            "error": null
+        }"#;
+        let status: OrcaMenuBarStatus = serde_json::from_str(raw).unwrap();
+        assert!(status.installed);
+        assert!(status.enabled);
+        assert!(status.activity_only);
+        assert!(status.show_errors);
+        assert!(status.visible);
+        assert!(status.running);
+        assert_eq!(status.state, "needs");
+        assert_eq!(status.state_label(), "Needs you");
+        assert_eq!(status.summary, "1 agent needs you · 2 agents working");
+        assert!(status.error.is_none());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::bridge::{self, LaunchAtLoginStatus, MouseDevice, PermissionKind};
+use crate::bridge::{self, LaunchAtLoginStatus, MouseDevice, OrcaMenuBarStatus, PermissionKind};
 use crate::engine::Engine;
 use crate::model::{
     Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
@@ -26,6 +26,7 @@ use crate::ui;
 pub enum Page {
     Mouse,
     Speaker,
+    Orca,
     Permissions,
     Settings,
 }
@@ -55,10 +56,13 @@ pub struct Automations {
     pub(crate) pointer_speed_available: bool,
     pub(crate) bridge_version: String,
     pub(crate) launch_at_login: LaunchAtLoginStatus,
+    pub(crate) orca_menu_bar: OrcaMenuBarStatus,
     last_mouse_refresh: Instant,
     last_login_refresh: Instant,
+    last_orca_refresh: Instant,
     last_engine_retry: Instant,
     _window_closed: Option<Subscription>,
+    _appearance_subscription: Option<Subscription>,
 }
 
 impl Automations {
@@ -74,6 +78,10 @@ impl Automations {
         let bridge_version = bridge::version();
         let mouse_devices = bridge::mouse_devices();
         let launch_at_login = bridge::launch_at_login();
+        bridge::set_orca_show_errors(store.orca_menu_bar_show_errors);
+        let orca_menu_bar =
+            bridge::set_orca_menu_bar(store.orca_menu_bar, store.orca_menu_bar_activity_only);
+        bridge::set_menu_bar_icon(store.menu_bar_icon);
 
         let scroll_slider = cx.new(|_| {
             SliderState::new()
@@ -174,11 +182,18 @@ impl Automations {
             pointer_speed_available,
             bridge_version,
             launch_at_login,
+            orca_menu_bar,
             last_mouse_refresh: Instant::now(),
             last_login_refresh: Instant::now(),
+            last_orca_refresh: Instant::now(),
             last_engine_retry: Instant::now(),
             _window_closed: Some(window_closed),
+            _appearance_subscription: None,
         }
+    }
+
+    pub(crate) fn set_appearance_subscription(&mut self, subscription: Subscription) {
+        self._appearance_subscription = Some(subscription);
     }
 
     fn tick(&mut self) -> bool {
@@ -212,11 +227,21 @@ impl Automations {
                 settings_changed = true;
             }
         }
+        let mut orca_changed = false;
+        if self.page == Page::Orca && self.last_orca_refresh.elapsed() >= Duration::from_secs(2) {
+            self.last_orca_refresh = Instant::now();
+            let status = bridge::orca_menu_bar_status();
+            if status != self.orca_menu_bar {
+                self.orca_menu_bar = status;
+                orca_changed = true;
+            }
+        }
         let mut changed = refresh.permissions_changed
             || refresh.status_changed
             || speaker_changed
             || mouse_changed
-            || settings_changed;
+            || settings_changed
+            || orca_changed;
 
         if refresh.became_trusted {
             self.sync_engine();
@@ -398,6 +423,49 @@ impl Automations {
         cx.notify();
     }
 
+    pub(crate) fn set_menu_bar_icon(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.store.menu_bar_icon = visible;
+        self.store.save();
+        bridge::set_menu_bar_icon(visible);
+        cx.notify();
+    }
+
+    pub(crate) fn set_orca_menu_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.orca_menu_bar = enabled;
+        self.store.save();
+        self.orca_menu_bar =
+            bridge::set_orca_menu_bar(enabled, self.store.orca_menu_bar_activity_only);
+        self.last_orca_refresh = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn set_orca_activity_only(&mut self, activity_only: bool, cx: &mut Context<Self>) {
+        self.store.orca_menu_bar_activity_only = activity_only;
+        self.store.save();
+        self.orca_menu_bar = bridge::set_orca_menu_bar(self.store.orca_menu_bar, activity_only);
+        self.last_orca_refresh = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn set_orca_show_errors(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.store.orca_menu_bar_show_errors = show;
+        self.store.save();
+        self.orca_menu_bar = bridge::set_orca_show_errors(show);
+        self.last_orca_refresh = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_orca_status(&mut self, cx: &mut Context<Self>) {
+        self.orca_menu_bar = bridge::orca_menu_bar_status();
+        self.last_orca_refresh = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn open_orca(&mut self, cx: &mut Context<Self>) {
+        bridge::open_orca();
+        cx.notify();
+    }
+
     pub(crate) fn open_login_items(&mut self, cx: &mut Context<Self>) {
         bridge::open_login_items_settings();
         cx.notify();
@@ -408,6 +476,10 @@ impl Automations {
         if page == Page::Settings {
             self.launch_at_login = bridge::launch_at_login();
             self.last_login_refresh = Instant::now();
+        }
+        if page == Page::Orca {
+            self.orca_menu_bar = bridge::orca_menu_bar_status();
+            self.last_orca_refresh = Instant::now();
         }
         if page != Page::Mouse {
             self.selected = None;
@@ -641,6 +713,7 @@ impl Automations {
         let theme = cx.theme();
         let mouse_active = self.page == Page::Mouse;
         let speaker_active = self.page == Page::Speaker;
+        let orca_active = self.page == Page::Orca;
         let permissions_active = self.page == Page::Permissions;
         let settings_active = self.page == Page::Settings;
         let enabled = self.store.enabled_count();
@@ -688,6 +761,15 @@ impl Automations {
                                 speaker_active,
                                 false,
                                 cx.listener(|this, _, _, cx| this.set_page(Page::Speaker, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-orca",
+                                "Orca",
+                                IconName::Bot,
+                                orca_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Orca, cx)),
                                 cx,
                             ))
                             .child(ui::nav_item(
@@ -817,6 +899,7 @@ impl Automations {
         match self.page {
             Page::Mouse => self.mouse_page(cx).into_any_element(),
             Page::Speaker => self.speaker_page(cx).into_any_element(),
+            Page::Orca => self.orca_page(cx).into_any_element(),
             Page::Permissions => self.permissions_page(cx).into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
         }
@@ -827,6 +910,7 @@ impl Automations {
             Page::Mouse if self.selected.is_some() => Some(self.inspector(cx).into_any_element()),
             Page::Mouse => Some(self.mouse_details(cx).into_any_element()),
             Page::Speaker => Some(self.speaker_details(cx).into_any_element()),
+            Page::Orca => None,
             Page::Permissions => None,
             Page::Settings => None,
         }
