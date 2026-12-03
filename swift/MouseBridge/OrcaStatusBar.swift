@@ -38,7 +38,6 @@ private final class OrcaStatusBarController: NSObject {
     private var isRefreshing = false
     private var enabled = false
     private var activityOnly = false
-    private var showErrors = true
     private var activitySeen = false
     private var active = false
     private var installed = false
@@ -136,20 +135,6 @@ private final class OrcaStatusBarController: NSObject {
             removeItem()
         }
         updateVisibility()
-        return statusObject()
-    }
-
-    func setShowErrors(_ show: Bool) -> [String: Any] {
-        if !Thread.isMainThread {
-            var result: [String: Any] = [:]
-            DispatchQueue.main.sync { result = self.setShowErrors(show) }
-            return result
-        }
-
-        showErrors = show
-        if enabled && statusItem != nil {
-            refreshNow()
-        }
         return statusObject()
     }
 
@@ -297,7 +282,6 @@ private final class OrcaStatusBarController: NSObject {
         let cliURL = self.cliURL
         let appInstalled = installed
         let appRunning = running
-        let showErrors = self.showErrors
 
         queryQueue.async { [weak self] in
             guard let self else { return }
@@ -305,8 +289,7 @@ private final class OrcaStatusBarController: NSObject {
                 cliURL: cliURL,
                 installed: appInstalled,
                 running: appRunning,
-                ack: ack,
-                showErrors: showErrors
+                ack: ack
             )
             DispatchQueue.main.async {
                 self.isRefreshing = false
@@ -319,8 +302,7 @@ private final class OrcaStatusBarController: NSObject {
         cliURL: URL?,
         installed: Bool,
         running: Bool,
-        ack: Date?,
-        showErrors: Bool
+        ack: Date?
     ) -> OrcaQueryResult {
         guard installed else {
             return OrcaQueryResult(
@@ -402,14 +384,10 @@ private final class OrcaStatusBarController: NSObject {
             )
         }
 
-        return aggregate(worktrees: worktrees, ack: ack, showErrors: showErrors)
+        return aggregate(worktrees: worktrees, ack: ack)
     }
 
-    private func aggregate(
-        worktrees: [[String: Any]],
-        ack: Date?,
-        showErrors: Bool
-    ) -> OrcaQueryResult {
+    private func aggregate(worktrees: [[String: Any]], ack: Date?) -> OrcaQueryResult {
         var working = 0
         var needs = 0
         var errors = 0
@@ -449,7 +427,7 @@ private final class OrcaStatusBarController: NSObject {
                     }
 
                     if isError {
-                        if showErrors && isUnseen {
+                        if isUnseen {
                             errors += 1
                         }
                     } else if outcome != "cancellation" && outcome != "superseded" && isUnseen {
@@ -630,7 +608,6 @@ private final class OrcaStatusBarController: NSObject {
             "installed": installed,
             "enabled": enabled,
             "activity_only": activityOnly,
-            "show_errors": showErrors,
             "visible": statusItem?.isVisible ?? false,
             "running": running,
             "state": state,
@@ -704,11 +681,6 @@ public func mbSetOrcaMenuBar(
             activityOnly: activityOnly != 0
         )
     )
-}
-
-@_cdecl("mb_set_orca_show_errors")
-public func mbSetOrcaShowErrors(_ show: Int32) -> UnsafeMutablePointer<CChar>? {
-    orcaJSONString(OrcaStatusBarController.shared.setShowErrors(show != 0))
 }
 
 @_cdecl("mb_open_orca")

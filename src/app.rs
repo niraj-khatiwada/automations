@@ -78,7 +78,6 @@ impl Automations {
         let bridge_version = bridge::version();
         let mouse_devices = bridge::mouse_devices();
         let launch_at_login = bridge::launch_at_login();
-        bridge::set_orca_show_errors(store.orca_menu_bar_show_errors);
         let orca_menu_bar =
             bridge::set_orca_menu_bar(store.orca_menu_bar, store.orca_menu_bar_activity_only);
         bridge::set_menu_bar_icon(store.menu_bar_icon);
@@ -443,14 +442,6 @@ impl Automations {
         self.store.orca_menu_bar_activity_only = activity_only;
         self.store.save();
         self.orca_menu_bar = bridge::set_orca_menu_bar(self.store.orca_menu_bar, activity_only);
-        self.last_orca_refresh = Instant::now();
-        cx.notify();
-    }
-
-    pub(crate) fn set_orca_show_errors(&mut self, show: bool, cx: &mut Context<Self>) {
-        self.store.orca_menu_bar_show_errors = show;
-        self.store.save();
-        self.orca_menu_bar = bridge::set_orca_show_errors(show);
         self.last_orca_refresh = Instant::now();
         cx.notify();
     }

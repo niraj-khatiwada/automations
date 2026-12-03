@@ -49,7 +49,7 @@ impl Automations {
         } else if orca.activity_only {
             "The icon appears when an agent starts working or needs you, and hides again after you focus Orca once nothing is running."
         } else {
-            "The menu bar icon follows Orca's live agent state. Green clears when you focus Orca."
+            "The menu bar icon follows Orca's live agent state. Red and green clear when you focus Orca."
         };
 
         let mut card = ui::card(cx).child(
@@ -178,47 +178,6 @@ impl Automations {
                         ),
                     ),
             );
-            card = card.child(divider(theme.border)).child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(16.))
-                    .p(px(16.))
-                    .pl(px(64.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(px(12.))
-                                    .font_medium()
-                                    .text_color(theme.foreground)
-                                    .child("Show failed turns in red"),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_normal()
-                                    .child("Count a failed or interrupted turn as needing attention. Failures clear after you focus Orca. Turn this off to ignore chat errors entirely."),
-                            ),
-                    )
-                    .child(
-                        div().flex_shrink_0().pt(px(1.)).child(
-                            Switch::new("orca-show-errors")
-                                .checked(orca.show_errors)
-                                .accessibility_label("Show failed Orca turns in red")
-                                .on_change(cx.listener(|this, show: &bool, _, cx| {
-                                    this.set_orca_show_errors(*show, cx)
-                                })),
-                        ),
-                    ),
-            );
         }
 
         if !orca.installed {
@@ -256,15 +215,14 @@ impl Automations {
             ));
         }
 
-        let red_description = if orca.show_errors {
-            "An agent is waiting, blocked, or a turn failed."
-        } else {
-            "An agent is waiting or blocked. Failed turns are ignored."
-        };
-
         let colors = v_flex()
             .w_full()
-            .child(legend_row(theme.danger, "Red", red_description, cx))
+            .child(legend_row(
+                theme.danger,
+                "Red",
+                "An agent is waiting, blocked, or a turn failed.",
+                cx,
+            ))
             .child(divider(theme.border))
             .child(legend_row(
                 theme.warning,

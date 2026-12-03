@@ -177,9 +177,6 @@ pub struct OrcaMenuBarStatus {
     /// Keep the item hidden until an agent starts working or needs help.
     #[serde(default)]
     pub activity_only: bool,
-    /// Count failed or interrupted turns as needing attention.
-    #[serde(default)]
-    pub show_errors: bool,
     /// Whether the menu bar item is currently visible.
     #[serde(default)]
     pub visible: bool,
@@ -309,10 +306,6 @@ pub fn set_orca_menu_bar(enabled: bool, activity_only: bool) -> OrcaMenuBarStatu
     imp::set_orca_menu_bar(enabled, activity_only)
 }
 
-pub fn set_orca_show_errors(show: bool) -> OrcaMenuBarStatus {
-    imp::set_orca_show_errors(show)
-}
-
 pub fn open_orca() {
     imp::open_orca()
 }
@@ -360,7 +353,6 @@ mod imp {
         fn mb_open_login_items_settings();
         fn mb_orca_menu_bar_status() -> *mut c_char;
         fn mb_set_orca_menu_bar(enabled: i32, activity_only: i32) -> *mut c_char;
-        fn mb_set_orca_show_errors(show: i32) -> *mut c_char;
         fn mb_open_orca();
         fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
         fn mb_engine_stop() -> *mut c_char;
@@ -467,12 +459,6 @@ mod imp {
         }))
     }
 
-    pub fn set_orca_show_errors(show: bool) -> OrcaMenuBarStatus {
-        parse(take_string(unsafe {
-            mb_set_orca_show_errors(if show { 1 } else { 0 })
-        }))
-    }
-
     pub fn open_orca() {
         unsafe { mb_open_orca() };
     }
@@ -565,10 +551,6 @@ mod imp {
     }
 
     pub fn set_orca_menu_bar(_enabled: bool, _activity_only: bool) -> OrcaMenuBarStatus {
-        OrcaMenuBarStatus::default()
-    }
-
-    pub fn set_orca_show_errors(_show: bool) -> OrcaMenuBarStatus {
         OrcaMenuBarStatus::default()
     }
 
@@ -684,7 +666,6 @@ mod tests {
             "installed": true,
             "enabled": true,
             "activity_only": true,
-            "show_errors": true,
             "visible": true,
             "running": true,
             "state": "needs",
@@ -695,7 +676,6 @@ mod tests {
         assert!(status.installed);
         assert!(status.enabled);
         assert!(status.activity_only);
-        assert!(status.show_errors);
         assert!(status.visible);
         assert!(status.running);
         assert_eq!(status.state, "needs");

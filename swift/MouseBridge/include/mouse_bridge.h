@@ -37,9 +37,6 @@ const char *mb_orca_menu_bar_status(void);
 /// enabled/activity_only: 0 or 1. Returns the status snapshot above.
 const char *mb_set_orca_menu_bar(int enabled, int activity_only);
 
-/// show: 0 or 1. Returns the status snapshot above.
-const char *mb_set_orca_show_errors(int show);
-
 void mb_open_orca(void);
 
 /// Shows or hides the main Automations menu bar icon. 1 = visible, 0 = hidden.

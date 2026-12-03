@@ -48,9 +48,9 @@ and **Shortcuts** are next in the same shell.
   An optional **Only show on agent activity** mode keeps the icon hidden until
   an agent starts working or needs you, then hides it again after you focus
   Orca once nothing is running. Focusing Orca also clears red and green once
-  nothing is running. A **Show failed turns in red** switch can ignore chat
-  failures entirely without deleting the workspace. This is separate from
-  Orca's own menu bar icon, which macOS will not let another process recolor.
+  nothing is running, so failed and completed turns are acknowledged the same
+  way. This is separate from Orca's own menu bar icon, which macOS will not let
+  another process recolor.
 - **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
   minutes. The output list comes from macOS at runtime; no model name is built
   into the app. It only runs when the chosen speaker is the default output and

@@ -12,7 +12,7 @@ use branding::APP_NAME;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
-actions!(automations, [Quit]);
+actions!(automations, [Quit, HideWindow]);
 
 fn system_theme_mode(appearance: WindowAppearance) -> ThemeMode {
     match appearance {
@@ -30,10 +30,16 @@ fn main() {
         // Follow the Mac's appearance instead of hard-coding a theme.
         Theme::change(system_theme_mode(cx.window_appearance()), None, cx);
 
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", HideWindow, None),
+        ]);
         cx.on_action(|_: &Quit, cx| {
             bridge::begin_quit();
             cx.quit();
+        });
+        cx.on_action(|_: &HideWindow, _| {
+            bridge::hide_window();
         });
 
         cx.set_menus(vec![Menu {
