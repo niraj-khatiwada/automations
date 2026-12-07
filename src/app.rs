@@ -153,6 +153,23 @@ impl Automations {
         })
         .detach();
 
+        cx.spawn(async move |this, cx| {
+            loop {
+                crate::microphone::wait_for_menu_bar_action().await;
+                let ok = this
+                    .update(cx, |this, cx| {
+                        if this.microphone.drain_menu_bar_actions(&mut this.store) {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // Touch the store once at startup so a first-run save happens before
         // any interaction, even if the engine is not trusted yet.
         if store.automations.is_empty() {
@@ -784,6 +801,8 @@ impl Automations {
         let enabled = self.store.enabled_count();
         let total = self.store.automations.len();
 
+        let issue = self.issue_summary(cx);
+
         v_flex()
             .w(px(232.))
             .h_full()
@@ -889,7 +908,7 @@ impl Automations {
                             )),
                     ),
             )
-            .child(
+            .children(issue.map(|(color, title, detail, needs_permission, show_counts)| {
                 v_flex()
                     .p(px(12.))
                     .gap(px(8.))
@@ -903,37 +922,37 @@ impl Automations {
                             .child(
                                 h_flex()
                                     .gap(px(7.))
-                                    .child(ui::status_dot(self.status_color(cx)))
+                                    .child(ui::status_dot(color))
                                     .child(
                                         div()
                                             .text_size(px(11.))
                                             .font_medium()
                                             .text_color(theme.sidebar_foreground)
-                                            .child(self.engine.summary(enabled)),
+                                            .child(title),
                                     )
                                     .child(div().flex_1())
-                                    .child(
+                                    .children(show_counts.then(|| {
                                         div()
                                             .text_size(px(10.))
                                             .text_color(theme.muted_foreground)
-                                            .child(format!("{enabled}/{total}")),
-                                    ),
+                                            .child(format!("{enabled}/{total}"))
+                                    })),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.))
                                     .text_color(theme.muted_foreground)
-                                    .child("Mouse automations active"),
+                                    .child(detail),
                             ),
                     )
-                    .child(
+                    .children(needs_permission.then(|| {
                         div()
                             .px(px(2.))
                             .text_size(px(9.5))
                             .text_color(theme.muted_foreground.opacity(0.8))
-                            .child("Permissions handled in this app"),
-                    ),
-            )
+                            .child("Permissions handled in this app")
+                    }))
+            }))
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -941,6 +960,7 @@ impl Automations {
         let enabled = self.store.enabled_count();
         let total = self.store.automations.len();
         let version = self.bridge_version.clone();
+        let issue = self.issue_summary(cx);
 
         h_flex()
             .w_full()
@@ -953,12 +973,12 @@ impl Automations {
             .border_color(theme.status_bar_border)
             .text_size(px(10.5))
             .text_color(theme.muted_foreground)
-            .child(
+            .children(issue.map(|(color, title, _, _, _)| {
                 h_flex()
                     .gap(px(7.))
-                    .child(ui::status_dot(self.status_color(cx)))
-                    .child(self.engine.summary(enabled)),
-            )
+                    .child(ui::status_dot(color))
+                    .child(title)
+            }))
             .child(div().flex_1())
             .child(format!("{enabled} of {total} mappings on"))
             .child(div().h(px(10.)).w(px(1.)).bg(theme.border))
@@ -989,6 +1009,34 @@ impl Automations {
             Page::Permissions => None,
             Page::Settings => None,
         }
+    }
+
+    fn issue_summary(&self, cx: &App) -> Option<(Hsla, String, String, bool, bool)> {
+        let enabled = self.store.enabled_count();
+        if !self.engine.permissions.can_remap() || self.engine.status.error.is_some() {
+            let detail = self
+                .engine
+                .error()
+                .unwrap_or("Grant permissions to enable automations")
+                .to_string();
+            return Some((
+                self.status_color(cx),
+                self.engine.summary(enabled).to_string(),
+                detail,
+                !self.engine.permissions.can_remap(),
+                true,
+            ));
+        }
+        if let Some(err) = self.microphone.last_error() {
+            return Some((
+                cx.theme().danger,
+                "Clean Mic needs attention".to_string(),
+                err.to_string(),
+                false,
+                false,
+            ));
+        }
+        None
     }
 
     pub(crate) fn status_color(&self, cx: &App) -> Hsla {

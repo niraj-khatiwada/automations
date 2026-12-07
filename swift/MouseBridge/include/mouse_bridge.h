@@ -52,6 +52,14 @@ void mb_menu_bar_open(void);
 void mb_menu_bar_set_activation_policy(int regular);
 int mb_menu_bar_window_visible(void);
 
+typedef void (*mb_menu_bar_toggle_denoiser_fn)(int enable);
+typedef void (*mb_menu_bar_select_input_fn)(const char *uid);
+void mb_menu_bar_set_audio_callbacks(
+    mb_menu_bar_toggle_denoiser_fn toggle_denoiser,
+    mb_menu_bar_select_input_fn select_input
+);
+const char *mb_menu_bar_audio_snapshot(void);
+
 /// Starts (or replaces) the engine. The config is
 /// {"mappings":[{"id":str,"button":int,"key_code":int,"flags":int,"swallow":bool}],
 ///  "scroll_speed":double}. A scroll speed other than 1.0 keeps the tap running

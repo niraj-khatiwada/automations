@@ -63,7 +63,7 @@ impl Automations {
         };
 
         let virtual_name = if bridge.virtual_mic_name.is_empty() {
-            "fast-dpdfnet Clean Mic".to_string()
+            "Clean Mic".to_string()
         } else {
             bridge.virtual_mic_name.clone()
         };
@@ -330,7 +330,7 @@ impl Automations {
                 ));
             } else {
                 let setup_msg = if bridge.bundled_driver_available {
-                    "Install our bundled custom CoreAudio HAL driver (AutomationsCleanMic.driver) to create \"fast-dpdfnet Clean Mic\" locally with no third-party audio tools needed."
+                    "Install our bundled custom CoreAudio HAL driver (AutomationsCleanMic.driver) to create \"Clean Mic\" locally with no third-party audio tools needed."
                 } else {
                     "AutomationsCleanMic.driver is not installed in /Library/Audio/Plug-Ins/HAL/ and no bundled copy was found. Build with `./scripts/bundle-macos.sh` then click Refresh."
                 };
@@ -708,7 +708,7 @@ impl Automations {
                     .child(routing_card),
             )
             .child(ui::tip(
-                "fast-dpdfnet Clean Mic acts as your macOS system default input so Zoom, Meet, Slack, dictation apps, and voice tools all receive denoised speech. When On-demand is enabled with Driver v2, no mic stream opens until an app records. Disabling Clean Mic or quitting Automations removes the virtual device and falls back immediately to your hardware mic.",
+                "Clean Mic acts as your macOS system default input so Zoom, Meet, Slack, dictation apps, and voice tools all receive denoised speech. When On-demand is enabled with Driver v2, no mic stream opens until an app records. Disabling Clean Mic or quitting Automations removes the virtual device and falls back immediately to your hardware mic.",
                 cx,
             ));
 

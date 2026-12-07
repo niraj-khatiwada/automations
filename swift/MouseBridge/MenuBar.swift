@@ -18,7 +18,10 @@ private func menuLog(_ message: @autoclosure () -> String) {
     FileHandle.standardError.write(Data(("MenuBar: " + message() + "\n").utf8))
 }
 
-private final class MenuBarController: NSObject {
+public typealias MenuBarToggleDenoiserFn = @convention(c) (Int32) -> Void
+public typealias MenuBarSelectInputFn = @convention(c) (UnsafePointer<CChar>?) -> Void
+
+private final class MenuBarController: NSObject, NSMenuDelegate {
     static let shared = MenuBarController()
 
     private var statusItem: NSStatusItem?
@@ -27,6 +30,10 @@ private final class MenuBarController: NSObject {
     private var iconVisible = true
     private var quitting = false
     private var activity: NSObjectProtocol?
+    private let audioQueue = DispatchQueue(label: "com.automations.menubar.audio", qos: .userInitiated)
+    private let callbackLock = NSLock()
+    private var onToggleDenoiserFn: MenuBarToggleDenoiserFn?
+    private var onSelectInputFn: MenuBarSelectInputFn?
 
     func install(appName: String) {
         if let statusItem {
@@ -72,6 +79,39 @@ private final class MenuBarController: NSObject {
         }
 
         let menu = NSMenu()
+        menu.delegate = self
+        rebuildMenu(menu)
+
+        item.menu = menu
+        statusItem = item
+    }
+
+    func setAudioCallbacks(
+        toggleDenoiser: MenuBarToggleDenoiserFn?,
+        selectInput: MenuBarSelectInputFn?
+    ) {
+        callbackLock.lock()
+        onToggleDenoiserFn = toggleDenoiser
+        onSelectInputFn = selectInput
+        callbackLock.unlock()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildMenu(menu)
+    }
+
+    private func sectionHeader(_ title: String) -> NSMenuItem {
+        if #available(macOS 14.0, *) {
+            return NSMenuItem.sectionHeader(title: title)
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private func rebuildMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+
         let open = NSMenuItem(
             title: "Open \(appName)",
             action: #selector(openWindow(_:)),
@@ -79,6 +119,61 @@ private final class MenuBarController: NSObject {
         )
         open.target = self
         menu.addItem(open)
+        menu.addItem(.separator())
+
+        let audio = CleanMicController.shared.menuBarAudioSnapshot()
+
+        menu.addItem(sectionHeader("Output"))
+        if audio.outputs.isEmpty {
+            let empty = NSMenuItem(title: "No Output Devices", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            for dev in audio.outputs {
+                let item = NSMenuItem(
+                    title: dev.name,
+                    action: #selector(selectOutputDevice(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.state = dev.isSelected ? .on : .off
+                item.representedObject = dev.uid
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(sectionHeader(audio.denoiserOn ? "Input · Denoiser On" : "Input"))
+        if audio.inputs.isEmpty {
+            let empty = NSMenuItem(title: "No Input Devices", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            for dev in audio.inputs {
+                let item = NSMenuItem(
+                    title: dev.name,
+                    action: #selector(selectInputDevice(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.state = dev.isSelected ? .on : .off
+                item.representedObject = dev.uid
+                menu.addItem(item)
+            }
+        }
+
+        let denoiserTitle = (audio.denoiserOn || audio.canEnableDenoiser)
+            ? "Global Clean Mic"
+            : "Global Clean Mic (Setup in App…)"
+        let denoiserItem = NSMenuItem(
+            title: denoiserTitle,
+            action: #selector(toggleDenoiser(_:)),
+            keyEquivalent: ""
+        )
+        denoiserItem.target = self
+        denoiserItem.state = audio.denoiserOn ? .on : .off
+        menu.addItem(denoiserItem)
+
         menu.addItem(.separator())
 
         let quit = NSMenuItem(
@@ -89,9 +184,42 @@ private final class MenuBarController: NSObject {
         quit.keyEquivalentModifierMask = [.command]
         quit.target = self
         menu.addItem(quit)
+    }
 
-        item.menu = menu
-        statusItem = item
+    @objc private func selectOutputDevice(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String, !uid.isEmpty else { return }
+        audioQueue.async {
+            _ = CleanMicController.shared.selectOutputDevice(uid: uid)
+        }
+    }
+
+    @objc private func selectInputDevice(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String, !uid.isEmpty else { return }
+        callbackLock.lock()
+        let selectFn = onSelectInputFn
+        callbackLock.unlock()
+
+        audioQueue.async {
+            let ok = CleanMicController.shared.selectInputDeviceFromMenuBar(uid: uid)
+            if ok, let selectFn {
+                uid.withCString { cstr in
+                    selectFn(cstr)
+                }
+            }
+        }
+    }
+
+    @objc private func toggleDenoiser(_ sender: NSMenuItem) {
+        let snapshot = CleanMicController.shared.menuBarAudioSnapshot()
+        if !snapshot.denoiserOn && !snapshot.canEnableDenoiser {
+            openWindow(sender)
+            return
+        }
+        let nextOn = !snapshot.denoiserOn
+        callbackLock.lock()
+        let toggleFn = onToggleDenoiserFn
+        callbackLock.unlock()
+        toggleFn?(nextOn ? 1 : 0)
     }
 
     /// Returns true when the close was handled by hiding the window.
@@ -290,4 +418,35 @@ public func mbMenuBarWindowVisible() -> Int32 {
         return MenuBarController.shared.windowVisible() ? 1 : 0
     }
     return NSApp.activationPolicy() == .regular ? 1 : 0
+}
+
+@_cdecl("mb_menu_bar_set_audio_callbacks")
+public func mbMenuBarSetAudioCallbacks(
+    _ toggleDenoiser: MenuBarToggleDenoiserFn?,
+    _ selectInput: MenuBarSelectInputFn?
+) {
+    MenuBarController.shared.setAudioCallbacks(
+        toggleDenoiser: toggleDenoiser,
+        selectInput: selectInput
+    )
+}
+
+@_cdecl("mb_menu_bar_audio_snapshot")
+public func mbMenuBarAudioSnapshot() -> UnsafeMutablePointer<CChar>? {
+    let snapshot = CleanMicController.shared.menuBarAudioSnapshot()
+    let payload: [String: Any] = [
+        "denoiser_on": snapshot.denoiserOn,
+        "can_enable_denoiser": snapshot.canEnableDenoiser,
+        "outputs": snapshot.outputs.map {
+            ["id": Int($0.id), "uid": $0.uid, "name": $0.name, "selected": $0.isSelected]
+        },
+        "inputs": snapshot.inputs.map {
+            ["id": Int($0.id), "uid": $0.uid, "name": $0.name, "selected": $0.isSelected]
+        },
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+          let json = String(data: data, encoding: .utf8) else {
+        return strdup("{}")
+    }
+    return strdup(json)
 }

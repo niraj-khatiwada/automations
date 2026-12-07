@@ -10,9 +10,15 @@
 //!     -> macOS global default input device (only active on-demand when an app reads audio)
 
 use std::cell::UnsafeCell;
+use std::collections::VecDeque;
+use std::ffi::CStr;
+use std::future::Future;
+use std::os::raw::c_char;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context as TaskContext, Poll, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +37,74 @@ const STREAM_GAP_RESET_MS: u64 = 250;
 static PIPELINE: OnceLock<Arc<AudioPipeline>> = OnceLock::new();
 static MODEL_CACHE: OnceLock<Result<FastDPDFNet, String>> = OnceLock::new();
 static PENDING_RESTORE: Mutex<Option<PendingRestore>> = Mutex::new(None);
+
+#[derive(Debug, Clone)]
+enum MenuBarAction {
+    ToggleDenoiser(bool),
+    SelectInput(String),
+}
+
+struct MenuBarSignalState {
+    pending: bool,
+    waker: Option<Waker>,
+}
+
+static MENU_BAR_ACTIONS: OnceLock<Mutex<VecDeque<MenuBarAction>>> = OnceLock::new();
+static MENU_BAR_SIGNAL: Mutex<MenuBarSignalState> = Mutex::new(MenuBarSignalState {
+    pending: false,
+    waker: None,
+});
+
+fn push_menu_bar_action(action: MenuBarAction) {
+    let queue = MENU_BAR_ACTIONS.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut q) = queue.lock() {
+        q.push_back(action);
+    }
+    if let Ok(mut sig) = MENU_BAR_SIGNAL.lock() {
+        sig.pending = true;
+        if let Some(waker) = sig.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+struct WaitForMenuBarAction;
+
+impl Future for WaitForMenuBarAction {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let Ok(mut sig) = MENU_BAR_SIGNAL.lock() else {
+            return Poll::Pending;
+        };
+        if sig.pending {
+            sig.pending = false;
+            Poll::Ready(())
+        } else {
+            sig.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+pub fn wait_for_menu_bar_action() -> impl Future<Output = ()> {
+    WaitForMenuBarAction
+}
+
+extern "C" fn on_menu_bar_toggle_denoiser(enable: i32) {
+    push_menu_bar_action(MenuBarAction::ToggleDenoiser(enable != 0));
+}
+
+extern "C" fn on_menu_bar_select_input(uid: *const c_char) {
+    if uid.is_null() {
+        return;
+    }
+    // SAFETY: Swift passes a valid NUL-terminated UTF-8 string scoped to the callback call.
+    let uid = unsafe { CStr::from_ptr(uid) }.to_string_lossy().into_owned();
+    if !uid.is_empty() {
+        push_menu_bar_action(MenuBarAction::SelectInput(uid));
+    }
+}
 
 fn cached_model() -> Result<&'static FastDPDFNet, String> {
     MODEL_CACHE
@@ -668,6 +742,11 @@ impl MicrophoneController {
             })
             .ok();
 
+        bridge::menu_bar_set_audio_callbacks(
+            on_menu_bar_toggle_denoiser,
+            on_menu_bar_select_input,
+        );
+
         controller
     }
 
@@ -833,9 +912,54 @@ impl MicrophoneController {
             .ok();
     }
 
+    /// Drains any audio actions triggered from the macOS status bar menu.
+    pub fn drain_menu_bar_actions(&mut self, store: &mut Store) -> bool {
+        let Some(queue) = MENU_BAR_ACTIONS.get() else {
+            return false;
+        };
+        let actions: Vec<MenuBarAction> = match queue.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            Err(_) => return false,
+        };
+        if actions.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        for action in actions {
+            match action {
+                MenuBarAction::ToggleDenoiser(enable) => {
+                    if !self.busy {
+                        store.mic_enabled = enable;
+                        store.save();
+                        self.set_enabled(enable);
+                        changed = true;
+                    }
+                }
+                MenuBarAction::SelectInput(uid) => {
+                    if self.enabled || self.preferred_device.is_some() {
+                        self.saved_default_uid = Some(uid.clone());
+                        store.mic_saved_default_uid = Some(uid.clone());
+                        if self.default_overridden {
+                            set_pending_restore(Some(PendingRestore {
+                                saved_default_uid: Some(uid.clone()),
+                                restore_global_default: true,
+                            }));
+                        }
+                        self.set_preferred_device(Some(uid), store);
+                    } else {
+                        self.trigger_refresh();
+                    }
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Polls async completions and refreshes CoreAudio state while viewing Microphone or running.
     pub fn tick(&mut self, now: Instant, observe: bool, store: &mut Store) -> bool {
-        let mut changed = false;
+        let mut changed = self.drain_menu_bar_actions(store);
 
         while let Ok(evt) = self.rx.try_recv() {
             match evt {

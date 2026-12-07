@@ -95,7 +95,7 @@ private func cleanMicJSON(_ object: [String: Any]) -> UnsafeMutablePointer<CChar
 }
 
 private let cleanMicUID = "com.nirajkhatiwada.ai-automations.clean-mic"
-private let cleanMicName = "fast-dpdfnet Clean Mic"
+private let cleanMicName = "Clean Mic"
 private let cleanMicDriverBundleID = "com.nirajkhatiwada.ai-automations.clean-mic-driver"
 private let cleanMicDriverName = "AutomationsCleanMic.driver"
 private let halPluginsDir = "/Library/Audio/Plug-Ins/HAL"
@@ -108,16 +108,17 @@ private let propCleanMicDeviceName: AudioObjectPropertySelector = 0x636d6e6d   /
 private let propCleanMicPushAudio: AudioObjectPropertySelector = 0x636d7061    // 'cmpa'
 
 private func cleanMicDisplayName(forPhysicalName physicalName: String) -> String {
-    let trimmed = physicalName.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? "Clean Mic" : "Clean Mic (\(trimmed))"
+    _ = physicalName
+    return cleanMicName
 }
 
-private struct AudioDevInfo {
+struct AudioDevInfo {
     let id: AudioDeviceID
     let uid: String
     let name: String
     let transport: UInt32
     let alive: Bool
+    let hidden: Bool
     let inputChannels: UInt32
     let outputChannels: UInt32
     let sampleRate: Double
@@ -129,7 +130,7 @@ private struct AudioDevInfo {
         guard alive && hasInput else { return false }
         return uid == cleanMicUID
             || name == cleanMicName
-            || name == "Clean Mic"
+            || name == "fast-dpdfnet Clean Mic"
             || name.hasPrefix("Clean Mic (")
     }
 
@@ -236,13 +237,14 @@ private func deviceInfo(forID id: AudioDeviceID) -> AudioDevInfo? {
         name: name,
         transport: readUInt32Prop(id, kAudioDevicePropertyTransportType) ?? 0,
         alive: (readUInt32Prop(id, kAudioDevicePropertyDeviceIsAlive) ?? 0) != 0,
+        hidden: (readUInt32Prop(id, kAudioDevicePropertyIsHidden) ?? 0) != 0,
         inputChannels: channelCount(id, scope: kAudioObjectPropertyScopeInput),
         outputChannels: channelCount(id, scope: kAudioObjectPropertyScopeOutput),
         sampleRate: readFloat64Prop(id, kAudioDevicePropertyNominalSampleRate) ?? 48000.0
     )
 }
 
-private func translateUIDToDeviceID(_ uid: String) -> AudioDeviceID? {
+func translateUIDToDeviceID(_ uid: String) -> AudioDeviceID? {
     guard !uid.isEmpty else { return nil }
     var addr = propAddr(kAudioHardwarePropertyTranslateUIDToDevice)
     var cfUID: CFString = uid as CFString
@@ -261,7 +263,7 @@ private func translateUIDToDeviceID(_ uid: String) -> AudioDeviceID? {
     return (st == noErr && devID != kAudioObjectUnknown && devID != 0) ? devID : nil
 }
 
-private func allAudioDevices() -> [AudioDevInfo] {
+func allAudioDevices() -> [AudioDevInfo] {
     var addr = propAddr(kAudioHardwarePropertyDevices)
     var size: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(
@@ -285,6 +287,7 @@ private func allAudioDevices() -> [AudioDevInfo] {
             name: readStringProp(id, kAudioObjectPropertyName) ?? "",
             transport: readUInt32Prop(id, kAudioDevicePropertyTransportType) ?? 0,
             alive: (readUInt32Prop(id, kAudioDevicePropertyDeviceIsAlive) ?? 0) != 0,
+            hidden: (readUInt32Prop(id, kAudioDevicePropertyIsHidden) ?? 0) != 0,
             inputChannels: channelCount(id, scope: kAudioObjectPropertyScopeInput),
             outputChannels: channelCount(id, scope: kAudioObjectPropertyScopeOutput),
             sampleRate: readFloat64Prop(id, kAudioDevicePropertyNominalSampleRate) ?? 48000.0
@@ -292,7 +295,7 @@ private func allAudioDevices() -> [AudioDevInfo] {
     }
 }
 
-private func defaultInputDeviceID() -> AudioDeviceID? {
+func defaultInputDeviceID() -> AudioDeviceID? {
     var addr = propAddr(kAudioHardwarePropertyDefaultInputDevice)
     var dev: AudioDeviceID = 0
     var size = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -303,13 +306,54 @@ private func defaultInputDeviceID() -> AudioDeviceID? {
 }
 
 @discardableResult
-private func setSystemDefaultInputDevice(_ devID: AudioDeviceID) -> Bool {
+func setSystemDefaultInputDevice(_ devID: AudioDeviceID) -> Bool {
     var addr = propAddr(kAudioHardwarePropertyDefaultInputDevice)
     var id = devID
     let size = UInt32(MemoryLayout<AudioDeviceID>.size)
     let st = AudioObjectSetPropertyData(
         AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &id
     )
+    return st == noErr
+}
+
+func defaultOutputDeviceID() -> AudioDeviceID? {
+    var addr = propAddr(kAudioHardwarePropertyDefaultOutputDevice)
+    var devID: AudioDeviceID = 0
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let st = AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID
+    )
+    return (st == noErr && devID != kAudioObjectUnknown && devID != 0) ? devID : nil
+}
+
+private func defaultSystemOutputDeviceID() -> AudioDeviceID? {
+    var addr = propAddr(kAudioHardwarePropertyDefaultSystemOutputDevice)
+    var devID: AudioDeviceID = 0
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let st = AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID
+    )
+    return (st == noErr && devID != kAudioObjectUnknown && devID != 0) ? devID : nil
+}
+
+@discardableResult
+func setSystemDefaultOutputDevice(_ devID: AudioDeviceID) -> Bool {
+    let prevDefault = defaultOutputDeviceID()
+    let prevSysDefault = defaultSystemOutputDeviceID()
+    var addr = propAddr(kAudioHardwarePropertyDefaultOutputDevice)
+    var id = devID
+    let size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let st = AudioObjectSetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &id
+    )
+    // Mirror macOS Sound behavior: if alert sounds tracked the default output, follow to the new output.
+    if st == noErr, let prevDefault, let prevSysDefault, prevSysDefault == prevDefault {
+        var sysAddr = propAddr(kAudioHardwarePropertyDefaultSystemOutputDevice)
+        var sysID = devID
+        _ = AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &sysAddr, 0, nil, size, &sysID
+        )
+    }
     return st == noErr
 }
 
@@ -459,7 +503,21 @@ private func transportLabel(_ transport: UInt32) -> String {
     }
 }
 
-private final class CleanMicController: NSObject {
+struct MenuBarAudioDevice {
+    let id: AudioDeviceID
+    let uid: String
+    let name: String
+    let isSelected: Bool
+}
+
+struct MenuBarAudioSnapshot {
+    let outputs: [MenuBarAudioDevice]
+    let inputs: [MenuBarAudioDevice]
+    let denoiserOn: Bool
+    let canEnableDenoiser: Bool
+}
+
+final class CleanMicController: NSObject {
     static let shared = CleanMicController()
 
     private let stateLock = NSLock()
@@ -697,12 +755,127 @@ private final class CleanMicController: NSObject {
         let isArmed = armed
         stateLock.unlock()
 
+        if let pid = findCleanMicPlugInObject(),
+           let virt = pickVirtualMic(from: allAudioDevices()),
+           virt.name != cleanMicName {
+            _ = writePlugInString(pid, selector: propCleanMicDeviceName, value: cleanMicName)
+        }
+
         if isArmed && (prevOnDemand != nextOnDemand || prevPrefUID != nextUID) {
             listenerQueue.async { [weak self] in
                 self?.reconcileArmedState()
             }
         }
         return status()
+    }
+
+    func menuBarAudioSnapshot() -> MenuBarAudioSnapshot {
+        let devices = allAudioDevices()
+        let defaultOutID = defaultOutputDeviceID()
+        let defaultInID = defaultInputDeviceID()
+        let plugInID = findCleanMicPlugInObject()
+        let halBundles = installedVirtualHALBundles()
+        let virtualDev = pickVirtualMic(from: devices)
+
+        stateLock.lock()
+        let isArmed = armed
+        let curPrefUID = preferredPhysicalUID
+        let curPhysID = activePhysicalID
+        let curPhysUID = activePhysicalUID
+        stateLock.unlock()
+
+        let outputs = devices
+            .filter { $0.alive && $0.hasOutput && !$0.hidden && !$0.isVirtualMicCandidate && $0.uid != cleanMicUID }
+            .map { dev in
+                MenuBarAudioDevice(
+                    id: dev.id,
+                    uid: dev.uid,
+                    name: dev.name,
+                    isSelected: dev.id == defaultOutID
+                )
+            }
+
+        let resolvedPhysical = resolvePhysicalMic(
+            devices: devices,
+            preferredUID: curPrefUID,
+            defaultID: defaultInID,
+            fallbackID: isArmed ? curPhysID : 0
+        )
+
+        let selectedInputUID: String
+        if isArmed {
+            selectedInputUID = !curPhysUID.isEmpty ? curPhysUID : (resolvedPhysical?.uid ?? "")
+        } else if let defID = defaultInID,
+                  let defDev = devices.first(where: { $0.id == defID }),
+                  !defDev.isExcludedFromPhysicalCapture {
+            selectedInputUID = defDev.uid
+        } else {
+            selectedInputUID = resolvedPhysical?.uid ?? ""
+        }
+
+        let inputs = devices
+            .filter { $0.alive && $0.hasInput && !$0.hidden && !$0.isExcludedFromPhysicalCapture }
+            .map { dev in
+                MenuBarAudioDevice(
+                    id: dev.id,
+                    uid: dev.uid,
+                    name: dev.name,
+                    isSelected: !selectedInputUID.isEmpty && dev.uid == selectedInputUID
+                )
+            }
+
+        let driverInstalled = !halBundles.isEmpty || plugInID != nil || virtualDev != nil
+        let canEnable = micPermissionState() == "granted" && driverInstalled
+
+        return MenuBarAudioSnapshot(
+            outputs: outputs,
+            inputs: inputs,
+            denoiserOn: isArmed,
+            canEnableDenoiser: canEnable
+        )
+    }
+
+    @discardableResult
+    func selectOutputDevice(uid: String) -> Bool {
+        let devices = allAudioDevices()
+        let target = devices.first(where: { $0.uid == uid && $0.alive && $0.hasOutput })
+            ?? translateUIDToDeviceID(uid).flatMap { deviceInfo(forID: $0) }
+        guard let dev = target, dev.alive, dev.hasOutput else { return false }
+        let ok = setSystemDefaultOutputDevice(dev.id)
+        CleanMicLogger.write("menuBar: set default output -> '\(dev.name)' (id=\(dev.id)) ok=\(ok)")
+        return ok
+    }
+
+    @discardableResult
+    func selectInputDeviceFromMenuBar(uid: String) -> Bool {
+        let devices = allAudioDevices()
+        guard let dev = devices.first(where: {
+            $0.uid == uid && $0.alive && $0.hasInput && !$0.isExcludedFromPhysicalCapture
+        }) else {
+            return false
+        }
+
+        stateLock.lock()
+        let isArmed = armed
+        savedDefaultInputUID = dev.uid
+        savedDefaultInputName = dev.name
+        if isArmed || !preferredPhysicalUID.isEmpty {
+            preferredPhysicalUID = dev.uid
+        }
+        statusRevision &+= 1
+        stateLock.unlock()
+
+        if isArmed {
+            CleanMicLogger.write("menuBar: routing Clean Mic capture -> '\(dev.name)' (id=\(dev.id))")
+            listenerQueue.async { [weak self] in
+                self?.reconcileArmedState()
+            }
+            return true
+        } else {
+            let ok = setSystemDefaultInputDevice(dev.id)
+            CleanMicLogger.write("menuBar: set default input -> '\(dev.name)' (id=\(dev.id)) ok=\(ok)")
+            return ok
+        }
     }
 
     @discardableResult
@@ -766,7 +939,7 @@ private final class CleanMicController: NSObject {
         )
 
         let physicalMics: [[String: Any]] = devices
-            .filter { $0.alive && $0.hasInput && !$0.isExcludedFromPhysicalCapture }
+            .filter { $0.alive && $0.hasInput && !$0.hidden && !$0.isExcludedFromPhysicalCapture }
             .map { dev in
                 [
                     "id": Int(dev.id),
@@ -934,7 +1107,7 @@ private final class CleanMicController: NSObject {
         activePhysicalName = physicalDev.name
         activePhysicalUID = physicalDev.uid
         activePhysicalSampleRate = physicalDev.sampleRate
-        lastError = switchedGlobal ? nil : "Could not set fast-dpdfnet Clean Mic as system default input."
+        lastError = switchedGlobal ? nil : "Could not set Clean Mic as system default input."
         statusRevision &+= 1
         stateLock.unlock()
 
@@ -1079,7 +1252,7 @@ private final class CleanMicController: NSObject {
                 let devices = allAudioDevices()
                 guard let v = fastVirt ?? pickVirtualMic(from: devices) else {
                     lastStartError = NSError(domain: "CleanMic", code: -1, userInfo: [
-                        NSLocalizedDescriptionKey: "fast-dpdfnet Clean Mic device disappeared."
+                        NSLocalizedDescriptionKey: "Clean Mic device disappeared."
                     ])
                     continue
                 }

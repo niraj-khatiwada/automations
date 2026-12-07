@@ -440,6 +440,43 @@ pub fn is_window_visible() -> bool {
     imp::is_window_visible()
 }
 
+pub type MenuBarToggleDenoiserFn = unsafe extern "C" fn(i32);
+pub type MenuBarSelectInputFn = unsafe extern "C" fn(*const std::os::raw::c_char);
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct MenuBarAudioDevice {
+    pub id: u32,
+    pub uid: String,
+    pub name: String,
+    pub selected: bool,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct MenuBarAudioSnapshot {
+    #[serde(default)]
+    pub denoiser_on: bool,
+    #[serde(default)]
+    pub can_enable_denoiser: bool,
+    #[serde(default)]
+    pub outputs: Vec<MenuBarAudioDevice>,
+    #[serde(default)]
+    pub inputs: Vec<MenuBarAudioDevice>,
+}
+
+pub fn menu_bar_set_audio_callbacks(
+    toggle_denoiser: MenuBarToggleDenoiserFn,
+    select_input: MenuBarSelectInputFn,
+) {
+    imp::menu_bar_set_audio_callbacks(toggle_denoiser, select_input);
+}
+
+#[cfg(test)]
+pub fn menu_bar_audio_snapshot() -> MenuBarAudioSnapshot {
+    imp::menu_bar_audio_snapshot()
+}
+
 pub type CleanMicPushFn = unsafe extern "C" fn(*const f32, u32, f64);
 pub type CleanMicPullFn = unsafe extern "C" fn(*mut f32, u32, f64);
 pub type CleanMicShutdownFn = unsafe extern "C" fn();
@@ -503,10 +540,13 @@ mod imp {
 
     use serde::de::DeserializeOwned;
 
+    #[cfg(test)]
+    use super::MenuBarAudioSnapshot;
     use super::{
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
-        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice,
-        MouseDeviceList, OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus,
+        MenuBarSelectInputFn, MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList,
+        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -535,6 +575,12 @@ mod imp {
         fn mb_menu_bar_set_activation_policy(regular: i32);
         fn mb_menu_bar_begin_quit();
         fn mb_menu_bar_window_visible() -> i32;
+        fn mb_menu_bar_set_audio_callbacks(
+            toggle_denoiser: MenuBarToggleDenoiserFn,
+            select_input: MenuBarSelectInputFn,
+        );
+        #[cfg(test)]
+        fn mb_menu_bar_audio_snapshot() -> *mut c_char;
         fn mb_clean_mic_set_callbacks(
             push_input: CleanMicPushFn,
             pull_output: CleanMicPullFn,
@@ -682,6 +728,18 @@ mod imp {
         unsafe { mb_menu_bar_window_visible() != 0 }
     }
 
+    pub fn menu_bar_set_audio_callbacks(
+        toggle_denoiser: MenuBarToggleDenoiserFn,
+        select_input: MenuBarSelectInputFn,
+    ) {
+        unsafe { mb_menu_bar_set_audio_callbacks(toggle_denoiser, select_input) };
+    }
+
+    #[cfg(test)]
+    pub fn menu_bar_audio_snapshot() -> MenuBarAudioSnapshot {
+        parse(take_string(unsafe { mb_menu_bar_audio_snapshot() }))
+    }
+
     pub fn clean_mic_set_callbacks(
         push: CleanMicPushFn,
         pull: CleanMicPullFn,
@@ -766,10 +824,13 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    #[cfg(test)]
+    use super::MenuBarAudioSnapshot;
     use super::{
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
-        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice,
-        MouseDeviceList, OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus,
+        MenuBarSelectInputFn, MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList,
+        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -860,6 +921,17 @@ mod imp {
 
     pub fn is_window_visible() -> bool {
         true
+    }
+
+    pub fn menu_bar_set_audio_callbacks(
+        _toggle_denoiser: MenuBarToggleDenoiserFn,
+        _select_input: MenuBarSelectInputFn,
+    ) {
+    }
+
+    #[cfg(test)]
+    pub fn menu_bar_audio_snapshot() -> MenuBarAudioSnapshot {
+        MenuBarAudioSnapshot::default()
     }
 
     pub fn clean_mic_set_callbacks(
@@ -1072,5 +1144,36 @@ mod tests {
         // Live non-mutating CoreAudio query must succeed without panicking
         let live = clean_mic_status();
         assert!(!live.mic_permission.is_empty());
+    }
+
+    #[test]
+    fn menu_bar_audio_snapshot_parses_and_filters_clean_mic_from_inputs() {
+        let raw = r#"{
+            "denoiser_on": true,
+            "can_enable_denoiser": true,
+            "outputs": [{"id": 10, "uid": "out-1", "name": "MacBook Pro Speakers", "selected": true}],
+            "inputs": [{"id": 20, "uid": "in-1", "name": "MacBook Pro Microphone", "selected": true}]
+        }"#;
+        let parsed: MenuBarAudioSnapshot = serde_json::from_str(raw).unwrap();
+        assert!(parsed.denoiser_on);
+        assert!(parsed.can_enable_denoiser);
+        assert_eq!(parsed.outputs.len(), 1);
+        assert_eq!(parsed.inputs.len(), 1);
+
+        let live = menu_bar_audio_snapshot();
+        assert!(
+            live.inputs
+                .iter()
+                .all(|dev| !dev.name.contains("Clean Mic")),
+            "Clean Mic must never appear in menu bar input device list: {:?}",
+            live.inputs
+        );
+        assert!(
+            live.outputs
+                .iter()
+                .all(|dev| !dev.name.contains("Clean Mic")),
+            "Clean Mic must never appear in menu bar output device list: {:?}",
+            live.outputs
+        );
     }
 }
