@@ -140,6 +140,16 @@ private final class MenuBarController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func windowVisible() -> Bool {
+        if NSApp.activationPolicy() != .regular {
+            return false
+        }
+        guard let window = appWindow() else {
+            return NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized }
+        }
+        return window.isVisible && !window.isMiniaturized
+    }
+
     @objc private func quitApp(_ sender: Any?) {
         menuLog("quit menu")
         quitting = true
@@ -246,6 +256,23 @@ public func mbMenuBarHide() -> Int32 {
     return 1
 }
 
+@_cdecl("mb_menu_bar_open")
+public func mbMenuBarOpen() {
+    openAutomationsWindow()
+}
+
+@_cdecl("mb_menu_bar_set_activation_policy")
+public func mbMenuBarSetActivationPolicy(_ regular: Int32) {
+    let policy: NSApplication.ActivationPolicy = regular != 0 ? .regular : .accessory
+    if Thread.isMainThread {
+        NSApp.setActivationPolicy(policy)
+    } else {
+        DispatchQueue.main.async {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+}
+
 @_cdecl("mb_menu_bar_begin_quit")
 public func mbMenuBarBeginQuit() {
     if Thread.isMainThread {
@@ -255,4 +282,12 @@ public func mbMenuBarBeginQuit() {
             MenuBarController.shared.beginQuit()
         }
     }
+}
+
+@_cdecl("mb_menu_bar_window_visible")
+public func mbMenuBarWindowVisible() -> Int32 {
+    if Thread.isMainThread {
+        return MenuBarController.shared.windowVisible() ? 1 : 0
+    }
+    return NSApp.activationPolicy() == .regular ? 1 : 0
 }

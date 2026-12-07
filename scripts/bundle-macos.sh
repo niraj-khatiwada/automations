@@ -34,6 +34,9 @@ rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$out/$profile/ai-automations" "$bundle/Contents/MacOS/ai-automations"
 
+driver_bundle=$(./scripts/build-clean-mic-driver.sh "$PWD/target")
+cp -R "$driver_bundle" "$bundle/Contents/Resources/AutomationsCleanMic.driver"
+
 if [ -f assets/app-icon.icns ]; then
     cp assets/app-icon.icns "$bundle/Contents/Resources/app-icon.icns"
     icon_entry='<key>CFBundleIconFile</key><string>app-icon.icns</string>'
@@ -63,6 +66,7 @@ $icon_entry
 <key>NSHumanReadableCopyright</key><string>MIT licensed. Built for personal automations.</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Automations captures your microphone to denoise speech with fast-dpdfnet and expose a clean virtual microphone globally.</string>
 </dict></plist>
 PLIST
 
@@ -76,9 +80,11 @@ if [ -z "$identity" ]; then
         | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -n 1)
 fi
 if [ -n "$identity" ]; then
-    codesign --force --sign "$identity" --options runtime "$bundle"
+    codesign --force --sign "$identity" "$bundle/Contents/Resources/AutomationsCleanMic.driver"
+    codesign --force --sign "$identity" --options runtime --entitlements assets/entitlements.plist "$bundle"
 else
-    codesign --force --sign - "$bundle"
+    codesign --force --sign - "$bundle/Contents/Resources/AutomationsCleanMic.driver"
+    codesign --force --sign - --entitlements assets/entitlements.plist "$bundle"
 fi
 
 printf '%s\n' "$bundle"

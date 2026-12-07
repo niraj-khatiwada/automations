@@ -2,6 +2,7 @@ mod app;
 mod branding;
 mod bridge;
 mod engine;
+mod microphone;
 mod model;
 mod speaker;
 mod ui;
@@ -11,6 +12,7 @@ use app::Automations;
 use branding::APP_NAME;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
+use model::Store;
 
 actions!(automations, [Quit, HideWindow]);
 
@@ -22,9 +24,36 @@ fn system_theme_mode(appearance: WindowAppearance) -> ThemeMode {
 }
 
 fn main() {
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let store = Store::load();
+    let launch_in_menu_bar = store.launch_in_menu_bar;
+    let may_launch_in_menu_bar = launch_in_menu_bar
+        && (bridge::launch_at_login().enabled
+            || std::env::var_os("MB_LAUNCHED_AT_LOGIN").as_deref()
+                == Some(std::ffi::OsStr::new("1")));
 
-    app.run(|cx| {
+    let mut app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    if may_launch_in_menu_bar {
+        // Start with the accessory policy before NSApplication runs so a login
+        // launch never flashes a Dock icon. Manual launches switch back to
+        // regular inside did_finish_launching below.
+        app = app.with_windowing(WindowingRequest::Headless);
+    }
+    app.on_reopen(|_| {
+        bridge::open_window();
+    });
+
+    app.run(move |cx| {
+        // Inspect the initial open-application Apple Event synchronously before
+        // opening any window so we know whether macOS started us at login.
+        let start_in_menu_bar = launch_in_menu_bar && bridge::launched_at_login();
+        if start_in_menu_bar {
+            if !may_launch_in_menu_bar {
+                bridge::set_activation_policy(false);
+            }
+        } else if may_launch_in_menu_bar {
+            bridge::set_activation_policy(true);
+        }
+
         gpui_kit::init(cx);
 
         // Follow the Mac's appearance instead of hard-coding a theme.
@@ -35,6 +64,7 @@ fn main() {
             KeyBinding::new("cmd-w", HideWindow, None),
         ]);
         cx.on_action(|_: &Quit, cx| {
+            microphone::shutdown_sync();
             bridge::begin_quit();
             cx.quit();
         });
@@ -59,10 +89,12 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(1120.), px(680.))),
                 app_owns_titlebar_drag: true,
+                show: !start_in_menu_bar,
+                focus: !start_in_menu_bar,
                 ..Default::default()
             },
             cx,
-            |_, cx| cx.new(Automations::new),
+            |_, cx| cx.new(|cx| Automations::new(store, cx)),
         )
         .expect("failed to open the app window");
 
@@ -88,6 +120,8 @@ fn main() {
 
         bridge::install_menu_bar(APP_NAME);
 
-        cx.activate(true);
+        if !start_in_menu_bar {
+            cx.activate(true);
+        }
     });
 }

@@ -135,6 +135,7 @@ dependencies = [
 name = "ai-automations"
 version = "0.1.0"
 dependencies = [
+ "fast-dpdfnet",
  "gpui-kit",
  "serde",
  "serde_json",
@@ -1529,6 +1530,10 @@ dependencies = [
  "smallvec",
  "zune-inflate",
 ]
+
+[[package]]
+name = "fast-dpdfnet"
+version = "0.1.0"
 
 [[package]]
 name = "fastrand"

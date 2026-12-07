@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use crate::bridge::{self, LaunchAtLoginStatus, MouseDevice, OrcaMenuBarStatus, PermissionKind};
 use crate::engine::Engine;
+use crate::microphone::MicrophoneController;
 use crate::model::{
     Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
     MIN_LONG_PRESS_DELAY_MS, MIN_POINTER_SPEED, MIN_SCROLL_SPEED, Modifiers, Store,
@@ -27,6 +28,7 @@ pub enum Page {
     Mouse,
     Speaker,
     Orca,
+    Microphone,
     Permissions,
     Settings,
 }
@@ -35,6 +37,7 @@ pub struct Automations {
     pub(crate) store: Store,
     pub(crate) engine: Engine,
     pub(crate) speaker: SpeakerController,
+    pub(crate) microphone: MicrophoneController,
     pub(crate) page: Page,
     pub(crate) selected: Option<String>,
     pub(crate) name_input: Option<Entity<InputState>>,
@@ -66,14 +69,15 @@ pub struct Automations {
 }
 
 impl Automations {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut store = Store::load();
+    pub fn new(mut store: Store, cx: &mut Context<Self>) -> Self {
         let short_capture_focus = cx.focus_handle();
         let long_capture_focus = cx.focus_handle();
         let mut engine = Engine::new();
         engine.apply(&store.automations, store.scroll_speed);
         let speaker =
             SpeakerController::new(store.speaker_keep_alive, store.speaker_device.clone());
+        let mut microphone = MicrophoneController::new(&store);
+        microphone.bootstrap_if_enabled();
 
         let bridge_version = bridge::version();
         let mouse_devices = bridge::mouse_devices();
@@ -121,19 +125,29 @@ impl Automations {
         let page = Page::Mouse;
 
         // Keep the footer stats alive without asking the user to interact.
+        let mut next_delay = if microphone.busy() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let keep_going = this
+                cx.background_executor().timer(next_delay).await;
+                let maybe_delay = this
                     .update(cx, |this, cx| {
                         if this.tick() {
                             cx.notify();
                         }
-                        true
+                        if this.microphone.busy() || this.microphone.installing_driver() {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::from_secs(1)
+                        }
                     })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
+                    .ok();
+                match maybe_delay {
+                    Some(delay) => next_delay = delay,
+                    None => break,
                 }
             }
         })
@@ -151,6 +165,7 @@ impl Automations {
             // Only the app's main window matters; tooltip/popup windows can
             // close without ending the session.
             if cx.windows().is_empty() {
+                crate::microphone::shutdown_sync();
                 bridge::stop();
                 cx.quit();
             }
@@ -160,6 +175,7 @@ impl Automations {
             store,
             engine,
             speaker,
+            microphone,
             page,
             selected: None,
             name_input: None,
@@ -196,8 +212,14 @@ impl Automations {
     }
 
     fn tick(&mut self) -> bool {
-        let observe_speaker = self.page == Page::Speaker;
+        let visible = bridge::is_window_visible();
+        let observe_speaker = visible && self.page == Page::Speaker;
         let speaker_changed = self.speaker.tick(Instant::now(), observe_speaker);
+        let mic_changed = self.microphone.tick(
+            Instant::now(),
+            visible && self.page == Page::Microphone,
+            &mut self.store,
+        );
 
         let mut mouse_changed = false;
         if self.page == Page::Mouse && self.last_mouse_refresh.elapsed() >= Duration::from_secs(5) {
@@ -238,6 +260,7 @@ impl Automations {
         let mut changed = refresh.permissions_changed
             || refresh.status_changed
             || speaker_changed
+            || mic_changed
             || mouse_changed
             || settings_changed
             || orca_changed;
@@ -422,6 +445,12 @@ impl Automations {
         cx.notify();
     }
 
+    pub(crate) fn set_launch_in_menu_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.launch_in_menu_bar = enabled;
+        self.store.save();
+        cx.notify();
+    }
+
     pub(crate) fn set_menu_bar_icon(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.store.menu_bar_icon = visible;
         self.store.save();
@@ -457,6 +486,47 @@ impl Automations {
         cx.notify();
     }
 
+    pub(crate) fn set_mic_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.mic_enabled = enabled;
+        self.store.save();
+        self.microphone.set_enabled(enabled);
+        cx.notify();
+    }
+
+    pub(crate) fn set_mic_on_demand(&mut self, on_demand: bool, cx: &mut Context<Self>) {
+        self.microphone.set_on_demand(on_demand, &mut self.store);
+        cx.notify();
+    }
+
+    pub(crate) fn set_mic_preferred_device(
+        &mut self,
+        uid: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.microphone.set_preferred_device(uid, &mut self.store);
+        cx.notify();
+    }
+
+    pub(crate) fn install_clean_mic_driver(&mut self, cx: &mut Context<Self>) {
+        self.microphone.install_driver();
+        cx.notify();
+    }
+
+    pub(crate) fn request_mic_permission(&mut self, cx: &mut Context<Self>) {
+        self.microphone.request_mic_permission();
+        cx.notify();
+    }
+
+    pub(crate) fn open_mic_settings(&mut self, cx: &mut Context<Self>) {
+        self.microphone.open_mic_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_mic_status(&mut self, cx: &mut Context<Self>) {
+        self.microphone.trigger_refresh();
+        cx.notify();
+    }
+
     pub(crate) fn open_login_items(&mut self, cx: &mut Context<Self>) {
         bridge::open_login_items_settings();
         cx.notify();
@@ -471,6 +541,9 @@ impl Automations {
         if page == Page::Orca {
             self.orca_menu_bar = bridge::orca_menu_bar_status();
             self.last_orca_refresh = Instant::now();
+        }
+        if page == Page::Microphone {
+            self.microphone.trigger_refresh();
         }
         if page != Page::Mouse {
             self.selected = None;
@@ -705,6 +778,7 @@ impl Automations {
         let mouse_active = self.page == Page::Mouse;
         let speaker_active = self.page == Page::Speaker;
         let orca_active = self.page == Page::Orca;
+        let mic_active = self.page == Page::Microphone;
         let permissions_active = self.page == Page::Permissions;
         let settings_active = self.page == Page::Settings;
         let enabled = self.store.enabled_count();
@@ -761,6 +835,15 @@ impl Automations {
                                 orca_active,
                                 false,
                                 cx.listener(|this, _, _, cx| this.set_page(Page::Orca, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
+                                "nav-microphone",
+                                "Microphone",
+                                IconName::MicVocal,
+                                mic_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Microphone, cx)),
                                 cx,
                             ))
                             .child(ui::nav_item(
@@ -891,6 +974,7 @@ impl Automations {
             Page::Mouse => self.mouse_page(cx).into_any_element(),
             Page::Speaker => self.speaker_page(cx).into_any_element(),
             Page::Orca => self.orca_page(cx).into_any_element(),
+            Page::Microphone => self.microphone_page(cx).into_any_element(),
             Page::Permissions => self.permissions_page(cx).into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
         }
@@ -901,7 +985,7 @@ impl Automations {
             Page::Mouse if self.selected.is_some() => Some(self.inspector(cx).into_any_element()),
             Page::Mouse => Some(self.mouse_details(cx).into_any_element()),
             Page::Speaker => Some(self.speaker_details(cx).into_any_element()),
-            Page::Orca => None,
+            Page::Orca | Page::Microphone => None,
             Page::Permissions => None,
             Page::Settings => None,
         }

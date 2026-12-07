@@ -11,6 +11,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=swift/MouseBridge/MouseBridge.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/Audio.swift");
+    println!("cargo:rerun-if-changed=swift/MouseBridge/CleanMic.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/LaunchAtLogin.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/MenuBar.swift");
     println!("cargo:rerun-if-changed=swift/MouseBridge/MouseDevices.swift");
@@ -27,6 +28,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let source = manifest.join("swift/MouseBridge/MouseBridge.swift");
     let audio = manifest.join("swift/MouseBridge/Audio.swift");
+    let clean_mic = manifest.join("swift/MouseBridge/CleanMic.swift");
     let launch_at_login = manifest.join("swift/MouseBridge/LaunchAtLogin.swift");
     let menu_bar = manifest.join("swift/MouseBridge/MenuBar.swift");
     let mouse_devices = manifest.join("swift/MouseBridge/MouseDevices.swift");
@@ -46,6 +48,7 @@ fn main() {
         .arg(&library)
         .arg(&source)
         .arg(&audio)
+        .arg(&clean_mic)
         .arg(&launch_at_login)
         .arg(&menu_bar)
         .arg(&mouse_devices)
@@ -75,6 +78,9 @@ fn main() {
     for framework in [
         "Foundation",
         "AppKit",
+        "CoreAudio",
+        "AudioToolbox",
+        "AVFoundation",
         "CoreGraphics",
         "ApplicationServices",
         "ServiceManagement",

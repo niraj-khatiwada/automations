@@ -1,3 +1,4 @@
+mod microphone;
 mod mouse;
 mod orca;
 mod permissions;

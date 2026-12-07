@@ -651,12 +651,34 @@ struct StoreFile {
     /// on so the app keeps its existing menu bar presence.
     #[serde(default = "default_true")]
     menu_bar_icon: bool,
+    /// Open only in the menu bar when launched at login instead of showing the
+    /// main window. Older files and fresh installs default to on.
+    #[serde(default = "default_true")]
+    launch_in_menu_bar: bool,
     /// Show the Orca agent status item in the menu bar.
     #[serde(default)]
     orca_menu_bar: bool,
     /// Keep the Orca item hidden until an agent starts working or needs help.
     #[serde(default)]
     orca_menu_bar_activity_only: bool,
+    /// Enable global fast-dpdfnet noise suppression virtual microphone.
+    #[serde(default)]
+    mic_enabled: bool,
+    /// Only open the physical microphone while an app is actively reading audio (zero idle mic indicator).
+    #[serde(default = "default_true")]
+    mic_on_demand: bool,
+    /// Optional UID of the pinned physical input microphone (None / empty = follow active physical default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mic_preferred_device: Option<String>,
+    /// Saved macOS default physical microphone UID to restore on disable/quit crash recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mic_saved_default_uid: Option<String>,
+    /// Whether Automations currently owns macOS default input device routing.
+    #[serde(default)]
+    mic_default_overridden: bool,
+    /// Legacy toggle kept for one-time migration.
+    #[serde(default, skip_serializing)]
+    hex_clean_mic: Option<bool>,
 }
 
 pub struct Store {
@@ -666,8 +688,14 @@ pub struct Store {
     pub scroll_speed: f64,
     pub pointer_speed: Option<f64>,
     pub menu_bar_icon: bool,
+    pub launch_in_menu_bar: bool,
     pub orca_menu_bar: bool,
     pub orca_menu_bar_activity_only: bool,
+    pub mic_enabled: bool,
+    pub mic_on_demand: bool,
+    pub mic_preferred_device: Option<String>,
+    pub mic_saved_default_uid: Option<String>,
+    pub mic_default_overridden: bool,
     path: PathBuf,
     pub save_error: Option<String>,
 }
@@ -692,8 +720,14 @@ impl Store {
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
             menu_bar_icon: true,
+            launch_in_menu_bar: true,
             orca_menu_bar: false,
             orca_menu_bar_activity_only: false,
+            mic_enabled: false,
+            mic_on_demand: true,
+            mic_preferred_device: None,
+            mic_saved_default_uid: None,
+            mic_default_overridden: false,
             path,
             save_error: None,
         };
@@ -720,12 +754,19 @@ impl Store {
                             .pointer_speed
                             .map(|speed| speed.clamp(MIN_POINTER_SPEED, MAX_POINTER_SPEED));
                         store.menu_bar_icon = file.menu_bar_icon;
+                        store.launch_in_menu_bar = file.launch_in_menu_bar;
                         store.orca_menu_bar = file.orca_menu_bar;
                         store.orca_menu_bar_activity_only = file.orca_menu_bar_activity_only;
+                        let migrated_hex = file.hex_clean_mic.is_some();
+                        store.mic_enabled = file.mic_enabled || file.hex_clean_mic.unwrap_or(false);
+                        store.mic_on_demand = file.mic_on_demand;
+                        store.mic_preferred_device = file.mic_preferred_device;
+                        store.mic_saved_default_uid = file.mic_saved_default_uid;
+                        store.mic_default_overridden = file.mic_default_overridden;
                         if version < STORE_VERSION {
                             migrate_v1_to_v2(&mut store.automations);
                         }
-                        if version < STORE_VERSION || source != store.path {
+                        if version < STORE_VERSION || migrated_hex || source != store.path {
                             store.save();
                         }
                     }
@@ -771,8 +812,15 @@ impl Store {
             scroll_speed: self.scroll_speed,
             pointer_speed: self.pointer_speed,
             menu_bar_icon: self.menu_bar_icon,
+            launch_in_menu_bar: self.launch_in_menu_bar,
             orca_menu_bar: self.orca_menu_bar,
             orca_menu_bar_activity_only: self.orca_menu_bar_activity_only,
+            mic_enabled: self.mic_enabled,
+            mic_on_demand: self.mic_on_demand,
+            mic_preferred_device: self.mic_preferred_device.clone(),
+            mic_saved_default_uid: self.mic_saved_default_uid.clone(),
+            mic_default_overridden: self.mic_default_overridden,
+            hex_clean_mic: None,
         };
         let json = match serde_json::to_string_pretty(&file) {
             Ok(json) => json,
@@ -1020,8 +1068,14 @@ mod tests {
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
             menu_bar_icon: true,
+            launch_in_menu_bar: true,
             orca_menu_bar: false,
             orca_menu_bar_activity_only: false,
+            mic_enabled: false,
+            mic_on_demand: true,
+            mic_preferred_device: None,
+            mic_saved_default_uid: None,
+            mic_default_overridden: false,
             path: PathBuf::new(),
             save_error: None,
         };
@@ -1046,8 +1100,14 @@ mod tests {
             scroll_speed: 1.5,
             pointer_speed: Some(2.0),
             menu_bar_icon: false,
+            launch_in_menu_bar: false,
             orca_menu_bar: true,
             orca_menu_bar_activity_only: true,
+            mic_enabled: true,
+            mic_on_demand: false,
+            mic_preferred_device: Some("usb-mic-uid".into()),
+            mic_saved_default_uid: Some("BuiltInMicrophoneDevice".into()),
+            mic_default_overridden: true,
             path: path.clone(),
             save_error: None,
         };
@@ -1061,8 +1121,17 @@ mod tests {
         assert_eq!(file.scroll_speed, 1.5);
         assert_eq!(file.pointer_speed, Some(2.0));
         assert!(!file.menu_bar_icon);
+        assert!(!file.launch_in_menu_bar);
         assert!(file.orca_menu_bar);
         assert!(file.orca_menu_bar_activity_only);
+        assert!(file.mic_enabled);
+        assert!(!file.mic_on_demand);
+        assert_eq!(file.mic_preferred_device.as_deref(), Some("usb-mic-uid"));
+        assert_eq!(
+            file.mic_saved_default_uid.as_deref(),
+            Some("BuiltInMicrophoneDevice")
+        );
+        assert!(file.mic_default_overridden);
         assert_eq!(file.automations.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1075,8 +1144,15 @@ mod tests {
         assert_eq!(file.scroll_speed, DEFAULT_SCROLL_SPEED);
         assert!(file.pointer_speed.is_none());
         assert!(file.menu_bar_icon);
+        assert!(file.launch_in_menu_bar);
         assert!(!file.orca_menu_bar);
         assert!(!file.orca_menu_bar_activity_only);
+        assert!(!file.mic_enabled);
+        assert!(file.mic_on_demand);
+        assert!(file.mic_preferred_device.is_none());
+        assert!(file.mic_saved_default_uid.is_none());
+        assert!(!file.mic_default_overridden);
+        assert!(file.hex_clean_mic.is_none());
     }
 
     #[test]
@@ -1091,6 +1167,7 @@ mod tests {
         assert!(store.speaker_device.is_none());
         assert!(!store.speaker_keep_alive);
         assert!(store.menu_bar_icon);
+        assert!(store.launch_in_menu_bar);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1153,8 +1230,14 @@ mod tests {
             scroll_speed: DEFAULT_SCROLL_SPEED,
             pointer_speed: None,
             menu_bar_icon: true,
+            launch_in_menu_bar: true,
             orca_menu_bar: false,
             orca_menu_bar_activity_only: false,
+            mic_enabled: false,
+            mic_on_demand: true,
+            mic_preferred_device: None,
+            mic_saved_default_uid: None,
+            mic_default_overridden: false,
             path: PathBuf::new(),
             save_error: None,
         };

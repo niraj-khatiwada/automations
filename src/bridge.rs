@@ -206,6 +206,92 @@ impl OrcaMenuBarStatus {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PhysicalMicInfo {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub sample_rate: f64,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct CleanMicBridgeStatus {
+    #[serde(default)]
+    pub mic_permission: String,
+    #[serde(default)]
+    pub driver_installed: bool,
+    #[serde(default)]
+    pub driver_loaded: bool,
+    #[serde(default)]
+    pub driver_v2: bool,
+    #[serde(default)]
+    pub driver_version: Option<String>,
+    #[serde(default)]
+    pub bundled_driver_version: Option<String>,
+    #[serde(default)]
+    pub driver_needs_update: bool,
+    #[serde(default)]
+    pub driver_kind: Option<String>,
+    #[serde(default)]
+    pub hal_bundles: Vec<String>,
+    #[serde(default)]
+    pub bundled_driver_available: bool,
+    #[serde(default)]
+    pub virtual_mic_name: String,
+    #[serde(default)]
+    pub virtual_mic_id: u64,
+    #[serde(default)]
+    pub virtual_mic_sample_rate: f64,
+    #[serde(default)]
+    pub active_physical_mic_name: String,
+    #[serde(default)]
+    pub active_physical_mic_uid: String,
+    #[serde(default)]
+    pub active_physical_mic_id: u64,
+    #[serde(default)]
+    pub active_physical_sample_rate: f64,
+    #[serde(default)]
+    pub system_default_mic_name: String,
+    #[serde(default)]
+    pub system_default_mic_uid: String,
+    #[serde(default)]
+    pub system_default_is_clean_mic: bool,
+    #[serde(default)]
+    pub saved_default_uid: String,
+    #[serde(default)]
+    pub saved_default_name: String,
+    #[serde(default)]
+    pub did_set_system_default: bool,
+    #[serde(default)]
+    pub physical_mics: Vec<PhysicalMicInfo>,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub streams_running: bool,
+    #[serde(default)]
+    pub on_demand: bool,
+    #[serde(default)]
+    pub input_readers: u32,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DriverInstallResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Default, Deserialize)]
 struct MouseDeviceList {
     #[serde(default)]
@@ -298,6 +384,12 @@ pub fn open_login_items_settings() {
     imp::open_login_items_settings()
 }
 
+/// Whether macOS launched this process as a login item. Must be checked during
+/// startup while the initial open-application Apple Event is still current.
+pub fn launched_at_login() -> bool {
+    imp::launched_at_login()
+}
+
 pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
     imp::orca_menu_bar_status()
 }
@@ -326,9 +418,82 @@ pub fn hide_window() -> bool {
     imp::hide_window()
 }
 
+/// Show and focus the main window (for example when reopening the app while it
+/// is running hidden in the menu bar).
+pub fn open_window() {
+    imp::open_window();
+}
+
+/// Switch the app between regular (Dock icon) and accessory (menu bar only)
+/// activation policies.
+pub fn set_activation_policy(regular: bool) {
+    imp::set_activation_policy(regular);
+}
+
 /// Let the window close as part of a real quit.
 pub fn begin_quit() {
     imp::begin_quit();
+}
+
+/// Returns true when the main Automations window is visible and not miniaturized.
+pub fn is_window_visible() -> bool {
+    imp::is_window_visible()
+}
+
+pub type CleanMicPushFn = unsafe extern "C" fn(*const f32, u32, f64);
+pub type CleanMicPullFn = unsafe extern "C" fn(*mut f32, u32, f64);
+pub type CleanMicShutdownFn = unsafe extern "C" fn();
+
+pub fn clean_mic_set_callbacks(
+    push: CleanMicPushFn,
+    pull: CleanMicPullFn,
+    shutdown: CleanMicShutdownFn,
+) {
+    imp::clean_mic_set_callbacks(push, pull, shutdown);
+}
+
+pub fn clean_mic_status() -> CleanMicBridgeStatus {
+    imp::clean_mic_status()
+}
+
+pub fn clean_mic_revision() -> u64 {
+    imp::clean_mic_revision()
+}
+
+pub fn clean_mic_set_config(on_demand: bool, preferred_physical_uid: &str) -> CleanMicBridgeStatus {
+    imp::clean_mic_set_config(on_demand, preferred_physical_uid)
+}
+
+pub fn clean_mic_start() -> CleanMicBridgeStatus {
+    imp::clean_mic_start()
+}
+
+pub fn clean_mic_stop() -> CleanMicBridgeStatus {
+    imp::clean_mic_stop()
+}
+
+pub fn clean_mic_restore_default_input(preferred_uid: &str) -> bool {
+    imp::clean_mic_restore_default_input(preferred_uid)
+}
+
+pub fn clean_mic_request_permission() -> String {
+    imp::clean_mic_request_permission()
+}
+
+pub fn clean_mic_open_mic_settings() {
+    imp::clean_mic_open_mic_settings();
+}
+
+pub fn clean_mic_install_driver() -> DriverInstallResult {
+    imp::clean_mic_install_driver()
+}
+
+pub fn clean_mic_push_audio(samples: &[f32]) -> Option<f64> {
+    imp::clean_mic_push_audio(samples)
+}
+
+pub fn clean_mic_log(is_error: bool, message: &str) {
+    imp::clean_mic_log(is_error, message);
 }
 
 #[cfg(target_os = "macos")]
@@ -339,8 +504,9 @@ mod imp {
     use serde::de::DeserializeOwned;
 
     use super::{
-        AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
-        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice,
+        MouseDeviceList, OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -351,6 +517,7 @@ mod imp {
         fn mb_launch_at_login_status() -> *mut c_char;
         fn mb_set_launch_at_login(enabled: i32) -> *mut c_char;
         fn mb_open_login_items_settings();
+        fn mb_launched_at_login() -> i32;
         fn mb_orca_menu_bar_status() -> *mut c_char;
         fn mb_set_orca_menu_bar(enabled: i32, activity_only: i32) -> *mut c_char;
         fn mb_open_orca();
@@ -364,7 +531,26 @@ mod imp {
         fn mb_menu_bar_install(app_name: *const c_char);
         fn mb_set_menu_bar_icon(visible: i32);
         fn mb_menu_bar_hide() -> i32;
+        fn mb_menu_bar_open();
+        fn mb_menu_bar_set_activation_policy(regular: i32);
         fn mb_menu_bar_begin_quit();
+        fn mb_menu_bar_window_visible() -> i32;
+        fn mb_clean_mic_set_callbacks(
+            push_input: CleanMicPushFn,
+            pull_output: CleanMicPullFn,
+            shutdown: CleanMicShutdownFn,
+        );
+        fn mb_clean_mic_status() -> *mut c_char;
+        fn mb_clean_mic_revision() -> u64;
+        fn mb_clean_mic_set_config(on_demand: i32, preferred_physical_uid: *const c_char) -> *mut c_char;
+        fn mb_clean_mic_start() -> *mut c_char;
+        fn mb_clean_mic_stop() -> *mut c_char;
+        fn mb_clean_mic_restore_default_input(preferred_uid: *const c_char) -> i32;
+        fn mb_clean_mic_request_permission() -> *mut c_char;
+        fn mb_clean_mic_open_mic_settings();
+        fn mb_clean_mic_install_driver() -> *mut c_char;
+        fn mb_clean_mic_push_audio(samples: *const f32, frame_count: u32, out_sample_rate: *mut f64) -> i32;
+        fn mb_clean_mic_log(is_error: i32, message: *const c_char);
         fn mb_free(pointer: *mut c_char);
     }
 
@@ -446,6 +632,10 @@ mod imp {
         unsafe { mb_open_login_items_settings() };
     }
 
+    pub fn launched_at_login() -> bool {
+        unsafe { mb_launched_at_login() != 0 }
+    }
+
     pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
         parse(take_string(unsafe { mb_orca_menu_bar_status() }))
     }
@@ -476,16 +666,110 @@ mod imp {
         unsafe { mb_menu_bar_hide() != 0 }
     }
 
+    pub fn open_window() {
+        unsafe { mb_menu_bar_open() };
+    }
+
+    pub fn set_activation_policy(regular: bool) {
+        unsafe { mb_menu_bar_set_activation_policy(if regular { 1 } else { 0 }) };
+    }
+
     pub fn begin_quit() {
         unsafe { mb_menu_bar_begin_quit() };
+    }
+
+    pub fn is_window_visible() -> bool {
+        unsafe { mb_menu_bar_window_visible() != 0 }
+    }
+
+    pub fn clean_mic_set_callbacks(
+        push: CleanMicPushFn,
+        pull: CleanMicPullFn,
+        shutdown: CleanMicShutdownFn,
+    ) {
+        unsafe { mb_clean_mic_set_callbacks(push, pull, shutdown) };
+    }
+
+    pub fn clean_mic_status() -> CleanMicBridgeStatus {
+        parse(take_string(unsafe { mb_clean_mic_status() }))
+    }
+
+    pub fn clean_mic_revision() -> u64 {
+        unsafe { mb_clean_mic_revision() }
+    }
+
+    pub fn clean_mic_set_config(
+        on_demand: bool,
+        preferred_physical_uid: &str,
+    ) -> CleanMicBridgeStatus {
+        let Ok(cstr) = CString::new(preferred_physical_uid) else {
+            return clean_mic_status();
+        };
+        parse(take_string(unsafe {
+            mb_clean_mic_set_config(i32::from(on_demand), cstr.as_ptr())
+        }))
+    }
+
+    pub fn clean_mic_start() -> CleanMicBridgeStatus {
+        parse(take_string(unsafe { mb_clean_mic_start() }))
+    }
+
+    pub fn clean_mic_stop() -> CleanMicBridgeStatus {
+        parse(take_string(unsafe { mb_clean_mic_stop() }))
+    }
+
+    pub fn clean_mic_restore_default_input(preferred_uid: &str) -> bool {
+        let Ok(cstr) = CString::new(preferred_uid) else {
+            return false;
+        };
+        unsafe { mb_clean_mic_restore_default_input(cstr.as_ptr()) != 0 }
+    }
+
+    pub fn clean_mic_request_permission() -> String {
+        #[derive(Default, serde::Deserialize)]
+        struct PermReply {
+            #[serde(default)]
+            mic_permission: String,
+        }
+        let reply: PermReply = parse(take_string(unsafe { mb_clean_mic_request_permission() }));
+        reply.mic_permission
+    }
+
+    pub fn clean_mic_open_mic_settings() {
+        unsafe { mb_clean_mic_open_mic_settings() };
+    }
+
+    pub fn clean_mic_install_driver() -> DriverInstallResult {
+        parse(take_string(unsafe { mb_clean_mic_install_driver() }))
+    }
+
+    pub fn clean_mic_push_audio(samples: &[f32]) -> Option<f64> {
+        if samples.is_empty() {
+            return None;
+        }
+        let count = u32::try_from(samples.len()).ok()?;
+        let mut rate = 0.0_f64;
+        let ok = unsafe { mb_clean_mic_push_audio(samples.as_ptr(), count, &mut rate) != 0 };
+        if ok && rate > 0.0 {
+            Some(rate)
+        } else {
+            None
+        }
+    }
+
+    pub fn clean_mic_log(is_error: bool, message: &str) {
+        if let Ok(cstr) = CString::new(message) {
+            unsafe { mb_clean_mic_log(i32::from(is_error), cstr.as_ptr()) };
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::{
-        AudioStatus, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice, MouseDeviceList,
-        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MouseDevice,
+        MouseDeviceList, OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -546,6 +830,10 @@ mod imp {
 
     pub fn open_login_items_settings() {}
 
+    pub fn launched_at_login() -> bool {
+        false
+    }
+
     pub fn orca_menu_bar_status() -> OrcaMenuBarStatus {
         OrcaMenuBarStatus::default()
     }
@@ -564,7 +852,68 @@ mod imp {
         false
     }
 
+    pub fn open_window() {}
+
+    pub fn set_activation_policy(_regular: bool) {}
+
     pub fn begin_quit() {}
+
+    pub fn is_window_visible() -> bool {
+        true
+    }
+
+    pub fn clean_mic_set_callbacks(
+        _push: CleanMicPushFn,
+        _pull: CleanMicPullFn,
+        _shutdown: CleanMicShutdownFn,
+    ) {
+    }
+
+    pub fn clean_mic_status() -> CleanMicBridgeStatus {
+        CleanMicBridgeStatus::default()
+    }
+
+    pub fn clean_mic_revision() -> u64 {
+        0
+    }
+
+    pub fn clean_mic_set_config(
+        _on_demand: bool,
+        _preferred_physical_uid: &str,
+    ) -> CleanMicBridgeStatus {
+        CleanMicBridgeStatus::default()
+    }
+
+    pub fn clean_mic_start() -> CleanMicBridgeStatus {
+        CleanMicBridgeStatus::default()
+    }
+
+    pub fn clean_mic_stop() -> CleanMicBridgeStatus {
+        CleanMicBridgeStatus::default()
+    }
+
+    pub fn clean_mic_restore_default_input(_preferred_uid: &str) -> bool {
+        false
+    }
+
+    pub fn clean_mic_request_permission() -> String {
+        "unavailable".into()
+    }
+
+    pub fn clean_mic_open_mic_settings() {}
+
+    pub fn clean_mic_install_driver() -> DriverInstallResult {
+        DriverInstallResult {
+            ok: false,
+            error: Some("unsupported_platform".into()),
+        }
+    }
+
+    pub fn clean_mic_push_audio(_samples: &[f32]) -> Option<f64> {
+        None
+    }
+
+    pub fn clean_mic_log(_is_error: bool, _message: &str) {}
 }
 
 #[cfg(test)]
@@ -690,5 +1039,38 @@ mod tests {
         // must not trap or panic.
         let permissions = permissions();
         assert!(permissions.can_remap() || !permissions.accessibility);
+    }
+
+    #[test]
+    fn clean_mic_bridge_snapshot_parses_and_queries_coreaudio() {
+        let raw = r#"{
+            "mic_permission": "granted",
+            "driver_installed": false,
+            "driver_loaded": false,
+            "driver_kind": null,
+            "hal_bundles": [],
+            "bundled_driver_available": true,
+            "virtual_mic_name": "",
+            "virtual_mic_id": 0,
+            "virtual_mic_sample_rate": 48000.0,
+            "active_physical_mic_name": "MacBook Pro Microphone",
+            "active_physical_mic_id": 55,
+            "active_physical_sample_rate": 48000.0,
+            "physical_mics": [
+                {"id": 55, "name": "MacBook Pro Microphone", "transport": "Built-in", "sample_rate": 48000.0, "is_default": true}
+            ],
+            "running": false,
+            "error": null
+        }"#;
+        let parsed: CleanMicBridgeStatus = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.mic_permission, "granted");
+        assert!(!parsed.driver_loaded);
+        assert!(parsed.bundled_driver_available);
+        assert_eq!(parsed.active_physical_mic_name, "MacBook Pro Microphone");
+        assert_eq!(parsed.physical_mics.len(), 1);
+
+        // Live non-mutating CoreAudio query must succeed without panicking
+        let live = clean_mic_status();
+        assert!(!live.mic_permission.is_empty());
     }
 }

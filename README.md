@@ -7,7 +7,7 @@ home for every workflow that makes the day lighter.
 Some automations lean on AI; many are just a mouse remap, a keyboard shortcut,
 or a small script. They all live in the same library here.
 
-Today the **Mouse**, **Speaker**, and **Orca** sections are live. **Keyboard**
+Today the **Mouse**, **Speaker**, **Microphone**, and **Orca** sections are live. **Keyboard**
 and **Shortcuts** are next in the same shell.
 
 ## What works
@@ -38,7 +38,9 @@ and **Shortcuts** are next in the same shell.
   reopen Automations as a fallback. Mouse automations and the Speaker timer keep
   running while hidden.
 - **Start at login:** the Settings page can register Automations as a macOS
-  login item, so it opens automatically after you log in. The option reads the
+  login item, so it opens automatically after you log in. When enabled, an
+  **Open in menu bar only** switch (on by default) starts Automations quietly in
+  the menu bar at login without opening the main window. The option reads the
   live OS state and points you to Login Items when macOS asks for approval.
 - **Orca menu bar status:** the Orca page can add an Automations-owned menu bar
   icon with the Orca glyph. It tints red when an agent needs you or failed,
@@ -51,6 +53,11 @@ and **Shortcuts** are next in the same shell.
   nothing is running, so failed and completed turns are acknowledged the same
   way. This is separate from Orca's own menu bar icon, which macOS will not let
   another process recolor.
+- **Global Clean Mic:** denoises your physical microphone in real time on CPU using
+  the embedded pure-Rust QInt8 `fast-dpdfnet` speech enhancer and exposes
+  `Clean Mic (<device>)` through a custom macOS CoreAudio HAL driver (`AutomationsCleanMic.driver`).
+  Supports **On-demand mic capture** (zero persistent mic indicator while idle),
+  auto-following physical input changes, and clean teardown on exit.
 - **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
   minutes. The output list comes from macOS at runtime; no model name is built
   into the app. It only runs when the chosen speaker is the default output and
@@ -223,9 +230,11 @@ logout, restart, shutdown and the explicit Quit still work.
 **Start at login** lives on the **Settings** page. It uses `SMAppService.mainApp`,
 so macOS keeps the registration and the switch reflects the live state. It
 needs the signed app bundle (`make app` or `make app.debug`) on macOS 13 or
-later; a plain `cargo run` binary cannot register itself. If macOS asks for
-approval, the settings page opens **System Settings → General → Login Items**
-for you. Turning it off removes the login item immediately.
+later; a plain `cargo run` binary cannot register itself. While enabled, **Open
+in menu bar only** (on by default) detects login-item launches and keeps the
+main window closed until you open it from the menu bar or Applications. If macOS
+asks for approval, the settings page opens **System Settings → General → Login
+Items** for you. Turning it off removes the login item immediately.
 
 Type-check and unit tests:
 
@@ -247,6 +256,7 @@ and verifies Return arrived):
 ```sh
 ./scripts/test-mouse-engine.sh
 ./scripts/test-scroll-engine.sh
+./scripts/test-clean-mic-driver.sh
 ```
 
 The harness needs Accessibility for the calling terminal.

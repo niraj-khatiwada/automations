@@ -6,6 +6,7 @@
 // that the option is unavailable.
 
 import AppKit
+import Carbon
 import Foundation
 import ServiceManagement
 
@@ -102,4 +103,33 @@ public func mbOpenLoginItemsSettings() {
             URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
         )
     }
+}
+
+/// Returns 1 when macOS launched the app as a login item (SMAppService /
+/// Login Items), or 0 for a normal user launch. Query synchronously inside
+/// applicationDidFinishLaunching while the initial kAEOpenApplication Apple
+/// Event is still current.
+@_cdecl("mb_launched_at_login")
+public func mbLaunchedAtLogin() -> Int32 {
+    if ProcessInfo.processInfo.environment["MB_LAUNCHED_AT_LOGIN"] == "1" {
+        return 1
+    }
+    guard let event = NSAppleEventManager.shared().currentAppleEvent else {
+        return 0
+    }
+    guard
+        event.eventClass == AEEventClass(kCoreEventClass),
+        event.eventID == AEEventID(kAEOpenApplication)
+    else {
+        return 0
+    }
+    if event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+        == OSType(keyAELaunchedAsLogInItem)
+    {
+        return 1
+    }
+    if event.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil {
+        return 1
+    }
+    return 0
 }

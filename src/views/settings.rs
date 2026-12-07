@@ -22,6 +22,7 @@ impl Automations {
         let theme = cx.theme();
         let login = self.launch_at_login.clone();
         let menu_bar_icon = self.store.menu_bar_icon;
+        let launch_in_menu_bar = self.store.launch_in_menu_bar;
 
         let (menu_status_label, menu_status_color) = if menu_bar_icon {
             ("On", theme.success)
@@ -219,6 +220,59 @@ impl Automations {
                     )
                 }),
         );
+
+        if login.supported && login.enabled {
+            let launch_in_menu_bar_description = if launch_in_menu_bar && !menu_bar_icon {
+                "Keep the main window closed after logging in. Since the Automations menu bar icon is off, reopen it from Applications or the Orca icon."
+            } else if launch_in_menu_bar {
+                "Open only in the menu bar after logging in without showing the main window. Click the menu bar icon anytime to open it."
+            } else {
+                "Keep the main window closed after logging in and start only in the menu bar. With this off, the main window opens at login."
+            };
+            startup_card = startup_card.child(divider(theme.border)).child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(16.))
+                    .p(px(16.))
+                    .pl(px(64.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .font_medium()
+                                    .text_color(theme.foreground)
+                                    .child("Open in menu bar only"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_normal()
+                                    .child(launch_in_menu_bar_description),
+                            ),
+                    )
+                    .child(
+                        div().flex_shrink_0().pt(px(1.)).child(
+                            Switch::new("launch-in-menu-bar")
+                                .checked(launch_in_menu_bar)
+                                .accessibility_label(
+                                    "Open Automations in the menu bar only at login",
+                                )
+                                .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                                    this.set_launch_in_menu_bar(*enabled, cx)
+                                })),
+                        ),
+                    ),
+            );
+        }
 
         if login.supported && login.requires_approval {
             startup_card = startup_card.child(divider(theme.border)).child(
