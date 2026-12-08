@@ -53,6 +53,11 @@ and **Shortcuts** are next in the same shell.
   nothing is running, so failed and completed turns are acknowledged the same
   way. This is separate from Orca's own menu bar icon, which macOS will not let
   another process recolor.
+- **Pin window to top:** the status menu's **Pin window to top** submenu lists the windows on
+  the current display. Pick one to keep it visually above other apps. The app
+  keeps the real window untouched and mirrors it with ScreenCaptureKit; click
+  the mirror to bring the real app forward, or pick the window again to unpin.
+  Needs Screen Recording, not Accessibility.
 - **Global Clean Mic:** denoises your physical microphone in real time on CPU using
   the embedded pure-Rust QInt8 `fast-dpdfnet` speech enhancer and exposes
   `Clean Mic (<device>)` through a custom macOS CoreAudio HAL driver (`AutomationsCleanMic.driver`).
@@ -60,9 +65,9 @@ and **Shortcuts** are next in the same shell.
   auto-following physical input changes, and clean teardown on exit.
 - **Speaker** keeps a speaker you choose awake with a near-silent clip every 3
   minutes. The output list comes from macOS at runtime; no model name is built
-  into the app. It only runs when the chosen speaker is the default output and
-  every audio output is idle; otherwise it skips and reports why. Off until you
-  select a speaker and enable it.
+  into the app. It runs while the chosen speaker is the default output, even if
+  another app holds a silent stream open; skipped turns retry after 30 seconds.
+  Off until you select a speaker and enable it.
 - Shows the chosen speaker's battery percentage when macOS' Bluetooth report
   exposes one; otherwise it says `Not reported` and keeps the keep-alive
   working normally.
@@ -74,12 +79,13 @@ and **Shortcuts** are next in the same shell.
 ## Speaker keep-alive
 
 Each available output appears as a card on the **Speaker** page. Select one,
-then enable keep-alive. The app checks CoreAudio before each turn: the chosen speaker must
-be the live default output, and
-`kAudioDevicePropertyDeviceIsRunningSomewhere` must be false on every
-output-capable device. Only then does it play a 0.6 second, roughly -70 dBFS
-clip through `afplay` (falling back to `ffplay`). If music is playing, it skips
-that turn without interrupting it and tries again three minutes later.
+then enable keep-alive. Before each turn the chosen speaker must be connected
+and the live default output. The app then plays a 0.6 second, roughly -70 dBFS
+clip through `afplay` (falling back to `ffplay`); the clip is inaudible under
+music and keeps the speaker awake even when CoreAudio reports another stream
+open (for example a paused media tab or iPhone Mirroring). Skipped attempts and
+sleep/wake gaps retry after 30 seconds, and diagnostics are written to
+`~/Library/Logs/Automations/speaker.log`.
 
 The cards are built from the current CoreAudio outputs, including the current
 default. Nothing is preselected. The chosen card expands to show the timer and
@@ -89,8 +95,7 @@ one or clear the selection.
 
 The app owns the timer; there is no launch agent, and closing the window keeps
 it running from the menu bar. The status line shows the last keep-alive, the
-next one, and the last skip reason (for example `audio playing` or
-`speaker not connected`).
+next one, and the last skip reason (for example `speaker not connected`).
 
 The Speaker page also shows the chosen speaker's battery when macOS reports
 it. It reads `system_profiler SPBluetoothDataType` at most once every five
@@ -110,6 +115,25 @@ The delay and the long-press shortcut are separate options in the mapping
 editor; the delay accepts 50–5000 ms, and the shortcut is captured by pressing
 it. Existing version 1 stores keep their middle mapping and are upgraded
 automatically, but a fresh install has no seed mapping.
+
+## Pin window to top
+
+Open the bolt status menu and choose **Pin window to top**. The submenu lists the
+windows on the current display; choosing one creates a live mirror in a
+floating, non-activating panel at the same frame. The source app keeps running
+and keeps its menus, shortcuts and input.
+
+Clicking the mirror brings the source app forward and replays the click, so the
+first click acts immediately; the mirror hides until another app takes focus.
+Choosing the window again in the menu unpins it;
+**Unpin All** clears everything. Pinned windows follow their source window as
+it moves or resizes, and hide while the source app is frontmost or the window
+is off screen.
+
+The first pin asks for **Screen Recording** access. After granting it in
+System Settings → Privacy & Security → Screen Recording, quit and reopen
+Automations. DRM-protected windows (for example some video players) mirror as
+black, and minimized windows cannot be mirrored.
 
 ## First run
 
@@ -131,6 +155,10 @@ Automations does the remapping with a `CGEvent` tap, so macOS requires:
 | **Accessibility** | Watch a mapped mouse button and send the key. |
 | **Input monitoring** | Optional on most Macs; lets the tap observe buttons without changing them. |
 | **Send key presses** | macOS' check for synthesised keyboard events. |
+
+**Pin window to top** additionally needs **Screen Recording** (ScreenCaptureKit);
+it does not use Accessibility for mirroring. If access is missing, the **Pin
+window to top** submenu offers **Grant Screen Recording…**.
 
 Open **Permissions** in the sidebar to see the live state of each grant, open
 the matching System Settings pane, or re-check after changing access. On newer
@@ -171,8 +199,8 @@ src/
     permissions.rs
     settings.rs  app preferences such as start at login
 swift/
-  MouseBridge/   event tap, pointer/scroll speed, permissions, keys, HID, menu bar,
-                 Orca status item
+  Bridge/        event tap, pointer/scroll speed, permissions, keys, HID, menu bar,
+                 Orca status item, Pin window to top
   Tests/         end-to-end harness (buttons, long press, scroll scaling)
 ```
 

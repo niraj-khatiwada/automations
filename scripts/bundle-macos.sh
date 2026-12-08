@@ -67,6 +67,7 @@ $icon_entry
 <key>NSHighResolutionCapable</key><true/>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Automations captures your microphone to denoise speech with fast-dpdfnet and expose a clean virtual microphone globally.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Automations mirrors a window you pin so it stays on top.</string>
 </dict></plist>
 PLIST
 

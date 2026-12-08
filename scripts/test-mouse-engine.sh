@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 out="target/mouse-harness"
 mkdir -p target
 swiftc -O -swift-version 5 \
-    swift/MouseBridge/MouseBridge.swift \
+    swift/Bridge/MouseBridge.swift \
     swift/Tests/MouseHarness/main.swift \
     -o "$out"
 "$out"

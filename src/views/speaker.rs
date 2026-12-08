@@ -45,9 +45,13 @@ impl Automations {
         let present = current
             .as_ref()
             .is_some_and(|status| speaker_present(status, selected.as_deref()));
-        let busy = current
-            .as_ref()
-            .is_some_and(|status| status.any_output_running);
+        let busy = current.as_ref().is_some_and(|status| {
+            selected
+                .as_deref()
+                .map_or(status.any_output_running, |target| {
+                    crate::speaker::speaker_running(status, target)
+                })
+        });
         let battery = self.speaker.battery();
         let battery_checked = self.speaker.battery_checked();
         let battery_in_flight = self.speaker.battery_checking();
@@ -77,7 +81,7 @@ impl Automations {
         } else if !speaker_connected {
             ("Not the default output", theme.warning)
         } else if busy {
-            ("Audio playing", theme.info)
+            ("Ready · stream active", theme.success)
         } else {
             ("Ready", theme.success)
         };
@@ -563,9 +567,13 @@ impl Automations {
         let present = current
             .as_ref()
             .is_some_and(|status| speaker_present(status, selected.as_deref()));
-        let busy = current
-            .as_ref()
-            .is_some_and(|status| status.any_output_running);
+        let busy = current.as_ref().is_some_and(|status| {
+            selected
+                .as_deref()
+                .map_or(status.any_output_running, |target| {
+                    crate::speaker::speaker_running(status, target)
+                })
+        });
         let playing = self.speaker.playing();
         let current_name = current
             .as_ref()

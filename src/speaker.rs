@@ -6,12 +6,12 @@
 //! 0.6 second near-silent clip. Anything else is skipped without touching the
 //! audio session. The app owns the timer; there is no launch agent.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -20,8 +20,14 @@ use crate::bridge::{self, AudioStatus};
 /// Fixed cadence required by the speaker's five minute idle timeout.
 pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(180);
 pub const KEEP_ALIVE_INTERVAL_MINUTES: u64 = 3;
+/// Retry cadence when an attempt skips (e.g. another stream just paused or speaker reconnected)
+/// so we never stretch silence past a 5 minute hardware shutoff.
+const RETRY_WHEN_SKIPPED: Duration = Duration::from_secs(30);
+const SLEEP_GAP_THRESHOLD: Duration = Duration::from_secs(15);
 
 const KEEP_ALIVE_FILE: &str = "keep-alive.wav";
+const SPEAKER_LOG_FILE: &str = "speaker.log";
+const SPEAKER_LOG_MAX_BYTES: u64 = 256 * 1024;
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const PLAYER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bluetooth battery reports are read through system_profiler, which is
@@ -63,6 +69,7 @@ pub struct SpeakerController {
     battery_in_flight: bool,
     current: Option<AudioStatus>,
     last_probe: Option<Instant>,
+    last_tick: Instant,
 }
 
 impl SpeakerController {
@@ -70,6 +77,7 @@ impl SpeakerController {
         let (result_tx, result_rx) = mpsc::channel();
         let (battery_tx, battery_rx) = mpsc::channel();
         let enabled = enabled && target.is_some();
+        let now = Instant::now();
         let mut controller = Self {
             enabled,
             target,
@@ -86,6 +94,7 @@ impl SpeakerController {
             battery_in_flight: false,
             current: None,
             last_probe: None,
+            last_tick: now,
         };
         if enabled {
             controller.arm(Instant::now());
@@ -161,6 +170,16 @@ impl SpeakerController {
         let target = self.target.clone();
         let mut changed = false;
 
+        let tick_gap = now.saturating_duration_since(self.last_tick);
+        self.last_tick = now;
+        if tick_gap >= SLEEP_GAP_THRESHOLD && self.enabled && target.is_some() && !self.playing {
+            let wake_due = now + RETRY_WHEN_SKIPPED;
+            if self.next_due.is_some_and(|due| due > wake_due) {
+                self.next_due = Some(wake_due);
+                changed = true;
+            }
+        }
+
         while let Ok(result) = self.result_rx.try_recv() {
             self.playing = false;
             match result {
@@ -170,6 +189,12 @@ impl SpeakerController {
                 }
                 AttemptResult::Skipped(reason) => {
                     self.last_skip = Some(reason.to_string());
+                    if self.enabled && target.is_some() {
+                        let retry_at = now + RETRY_WHEN_SKIPPED;
+                        if self.next_due.is_none_or(|due| due > retry_at) {
+                            self.next_due = Some(retry_at);
+                        }
+                    }
                 }
             }
             changed = true;
@@ -334,6 +359,35 @@ pub fn speaker_is_default(status: &AudioStatus, target: &str) -> bool {
     status.default_output_alive && names_match(&status.default_output_name, target)
 }
 
+/// Whether the chosen speaker is currently playing audio. Ignores unrelated
+/// output devices (e.g. built-in speakers held open in the background) when
+/// CoreAudio reports per-device running flags.
+pub fn speaker_running(status: &AudioStatus, target: &str) -> bool {
+    if let Some(default_id) = status.default_output_id {
+        if let Some(device) = status
+            .outputs
+            .iter()
+            .find(|output| output.id == default_id)
+        {
+            return device.running;
+        }
+    }
+    if let Some(device) = status
+        .outputs
+        .iter()
+        .find(|output| output.alive && names_match(&output.name, target))
+    {
+        return device.running;
+    }
+    status.any_output_running
+}
+
+/// Plays the `-70.3 dBFS` keep-alive clip whenever the chosen speaker is alive
+/// and macOS's default output. We intentionally do not skip on
+/// `IsRunningSomewhere = 1` because apps such as iPhone Mirroring or paused
+/// media tabs keep the CoreAudio stream open with digital `0.0` silence, which
+/// still lets Bluetooth speakers power off while CoreAudio mixes `-70.3 dBFS`
+/// seamlessly without disturbing active playback.
 pub fn decide(status: &AudioStatus, target: Option<&str>) -> Decision {
     let Some(target) = target else {
         return Decision::Skip("no speaker selected");
@@ -344,9 +398,6 @@ pub fn decide(status: &AudioStatus, target: Option<&str>) -> Decision {
         } else {
             Decision::Skip("speaker not connected")
         };
-    }
-    if status.any_output_running {
-        return Decision::Skip("audio playing");
     }
     Decision::Play
 }
@@ -436,20 +487,27 @@ fn parse_percent(value: &Value) -> Option<u8> {
 
 fn attempt_keep_alive(target: Option<&str>) -> AttemptResult {
     let status = bridge::audio_status();
+    let target_label = target.unwrap_or("<none>");
 
     if let Decision::Skip(reason) = decide(&status, target) {
+        speaker_log(&format!(
+            "skip reason={reason:?} target={target_label:?} default={:?} alive={} any_running={}",
+            status.default_output_name, status.default_output_alive, status.any_output_running
+        ));
         return AttemptResult::Skipped(reason);
     }
 
     let wav = match ensure_keep_alive_wav(&keep_alive_path()) {
         Ok(path) => path,
         Err(error) => {
+            speaker_log(&format!("error prepare wav target={target_label:?}: {error}"));
             eprintln!("could not prepare keep-alive clip: {error}");
             return AttemptResult::Skipped("could not prepare audio");
         }
     };
 
     let Some(mut command) = player_command(&wav) else {
+        speaker_log(&format!("skip player unavailable target={target_label:?}"));
         return AttemptResult::Skipped("player unavailable");
     };
     command
@@ -460,14 +518,53 @@ fn attempt_keep_alive(target: Option<&str>) -> AttemptResult {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            speaker_log(&format!("error spawn player target={target_label:?}: {error}"));
             eprintln!("could not start keep-alive player: {error}");
             return AttemptResult::Skipped("playback failed");
         }
     };
 
     match wait_with_timeout(&mut child, PLAYER_TIMEOUT) {
-        Ok(status) if status.success() => AttemptResult::Played(Instant::now()),
-        _ => AttemptResult::Skipped("playback failed"),
+        Ok(exit) if exit.success() => {
+            speaker_log(&format!(
+                "played target={target_label:?} default={:?} any_running={}",
+                status.default_output_name, status.any_output_running
+            ));
+            AttemptResult::Played(Instant::now())
+        }
+        Ok(exit) => {
+            speaker_log(&format!(
+                "error player exit={exit:?} target={target_label:?}"
+            ));
+            AttemptResult::Skipped("playback failed")
+        }
+        Err(error) => {
+            speaker_log(&format!("error player wait={error} target={target_label:?}"));
+            AttemptResult::Skipped("playback failed")
+        }
+    }
+}
+
+fn speaker_log(message: &str) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dir = PathBuf::from(home).join("Library/Logs/Automations");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join(SPEAKER_LOG_FILE);
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > SPEAKER_LOG_MAX_BYTES {
+            let _ = fs::rename(&path, dir.join("speaker.log.1"));
+        }
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "[{secs}] {message}");
     }
 }
 
@@ -615,15 +712,15 @@ mod tests {
     }
 
     #[test]
-    fn decision_requires_the_selected_speaker_to_be_default_alive_and_idle() {
+    fn decision_requires_the_selected_speaker_to_be_default_and_alive() {
         assert_eq!(decide(&speaker(true), Some("Desk Speaker")), Decision::Play);
 
-        let mut playing = speaker(true);
-        playing.any_output_running = true;
-        assert_eq!(
-            decide(&playing, Some("Desk Speaker")),
-            Decision::Skip("audio playing")
-        );
+        // Silent/idle CoreAudio sessions (such as iPhone Mirroring) keep
+        // IsRunningSomewhere=1; keep-alive still plays at -70 dBFS so the
+        // speaker never powers off on digital zeros.
+        let mut stream_open = speaker(true);
+        stream_open.any_output_running = true;
+        assert_eq!(decide(&stream_open, Some("Desk Speaker")), Decision::Play);
 
         let mut disconnected = speaker(true);
         disconnected.default_output_name = "MacBook Pro Speakers".into();
@@ -655,6 +752,31 @@ mod tests {
         assert_eq!(
             decide(&speaker(true), None),
             Decision::Skip("no speaker selected")
+        );
+
+        let target_stream_open = AudioStatus {
+            default_output_name: "boAt Stone 352".into(),
+            default_output_alive: true,
+            any_output_running: true,
+            default_output_id: Some(90),
+            outputs: vec![
+                crate::bridge::AudioOutput {
+                    id: 71,
+                    name: "MacBook Pro Speakers".into(),
+                    running: true,
+                    alive: true,
+                },
+                crate::bridge::AudioOutput {
+                    id: 90,
+                    name: "boAt Stone 352".into(),
+                    running: true,
+                    alive: true,
+                },
+            ],
+        };
+        assert_eq!(
+            decide(&target_stream_open, Some("Stone 352")),
+            Decision::Play
         );
     }
 
@@ -796,6 +918,18 @@ mod tests {
         controller.set_target(None);
         assert!(!controller.enabled);
         assert!(controller.next_due.is_none());
+    }
+
+    #[test]
+    fn skipped_attempt_retries_shortly_instead_of_waiting_three_minutes() {
+        let now = Instant::now();
+        let mut controller = SpeakerController::new(true, Some("Desk Speaker".into()));
+        controller.next_due = Some(now + KEEP_ALIVE_INTERVAL);
+        let _ = controller.result_tx.send(AttemptResult::Skipped("audio playing"));
+        assert!(controller.tick(now, false));
+        assert_eq!(controller.last_skip_text(), "audio playing");
+        let due = controller.next_due.unwrap();
+        assert!(due <= now + RETRY_WHEN_SKIPPED + Duration::from_secs(1));
     }
 
     #[test]

@@ -174,6 +174,11 @@ private final class MenuBarController: NSObject, NSMenuDelegate {
         denoiserItem.state = audio.denoiserOn ? .on : .off
         menu.addItem(denoiserItem)
 
+        if #available(macOS 12.3, *) {
+            menu.addItem(.separator())
+            menu.addItem(PinToTopController.shared.menuItem())
+        }
+
         menu.addItem(.separator())
 
         let quit = NSMenuItem(

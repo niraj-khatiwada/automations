@@ -2,7 +2,7 @@
 
 All notable changes to **Automations** are documented in this file.
 
-## [Unreleased] — 2026-12-07
+## [Unreleased] — 2026-12-08
 
 ### Added
 - **Menu Bar Audio Switcher (`Output`, `Input`, `Global Clean Mic`):**
@@ -13,6 +13,10 @@ All notable changes to **Automations** are documented in this file.
   - Added **Microphone** section (`Global Clean Mic`) with live input/output meters, real-time speed/latency telemetry, physical microphone auto-follow + explicit pin override, **On-demand mic capture** toggle, and one-click **Install / Update Clean Mic Driver**.
   - Built custom signed macOS CoreAudio `AudioServerPlugIn` virtual microphone driver (`drivers/AutomationsCleanMic`, v7 / `2.5`) with watchdog auto-hide on quit/crash, real-time client reader tracking (`'cmir'`), and live device naming via `'cmnm'`.
   - Added structured diagnostics (`OSLog` + rolling `~/Library/Logs/Automations/clean-mic.log`) across the Rust pipeline, Swift CoreAudio bridge, and HAL driver.
+- **Pin window to top:**
+  - Added a **Pin window to top** submenu to the status bar menu that lists the windows on the current display and pins one above other apps.
+  - Pinned windows are mirrored with ScreenCaptureKit in a borderless floating `NSPanel` at `NSFloatingWindowLevel`, follow the source window's frame, join all Spaces/full-screen, and hide while the source app is frontmost.
+  - Clicking or scrolling the mirror brings the source app forward and replays the gesture, so the first interaction acts immediately. Includes **Unpin All**, Screen Recording permission handling, and `NSScreenCaptureUsageDescription`.
 
 ### Changed & Fixed
 - **Clean Virtual Mic Naming & Issue-Only Sidebar Status Chrome:**
@@ -21,3 +25,5 @@ All notable changes to **Automations** are documented in this file.
 - **Input-Only HAL Architecture (`v7`):** Removed the virtual output stream (`outStreams = 0`) and pushed denoised PCM directly from Rust/Swift via `'cmpa'` (`mb_clean_mic_push_audio`) into a lock-free SPSC ring buffer, preventing CoreAudio software-reference tap streams and `AUVoiceProcessor` `-10875` format-mismatch crashes in dictation apps.
 - **Sample Rate Stability:** Restricted Clean Mic's supported sample rates to `44100` / `48000 Hz` (default `48000 Hz`) so `AUVoiceProcessor` never drops the virtual mic to `16000 Hz` mid-session.
 - **Fast On-Demand Wake & Lazy Model Warmup:** Loaded `MODEL_CACHE` lazily on the worker thread using `thread::park`/`unpark` wakeups (`~0.6–2 ms` first chunk) with `1.5 s` reader idle grace period, stream retry/built-in fallback, and heartbeat self-healing.
+- **Swift Bridge Rename:** Renamed `swift/MouseBridge` to `swift/Bridge`, the Swift module/library to `Bridge`, and `include/mouse_bridge.h` to `include/bridge.h`; the C ABI symbols keep the `mb_` prefix.
+- **Speaker Keep-Alive Through Silent Streams:** Keep-alive now plays the -70 dBFS clip even when CoreAudio reports another output stream open (for example iPhone Mirroring or paused media), retries 30 seconds after a skipped attempt or sleep/wake gap, writes rolling `~/Library/Logs/Automations/speaker.log` diagnostics, and shows `Ready · stream active` instead of `Audio playing`.

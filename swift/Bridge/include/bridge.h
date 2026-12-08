@@ -1,7 +1,7 @@
-#ifndef MOUSE_BRIDGE_H
-#define MOUSE_BRIDGE_H
+#ifndef BRIDGE_H
+#define BRIDGE_H
 
-// C ABI for the Swift mouse engine. Every function that returns `char *`
+// C ABI for the Swift bridge. Every function that returns `char *`
 // returns a JSON string allocated with strdup; release it with `mb_free`.
 
 #ifdef __cplusplus

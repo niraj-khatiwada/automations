@@ -1,9 +1,9 @@
-// MouseBridge
+// Mouse engine
 //
 // The macOS half of Automations' mouse engine. It owns a CGEvent tap that
 // watches mouse buttons across the whole session, swallows the ones mapped in
 // the UI, and posts the matching key press. The Rust app talks to it through
-// the small C ABI declared in `include/mouse_bridge.h`.
+// the small C ABI declared in `include/bridge.h`.
 //
 // All configuration crosses the boundary as JSON so the UI can grow new
 // triggers without a new Swift build each time. Strings returned to Rust are
@@ -38,7 +38,7 @@ private let debugLogging = ProcessInfo.processInfo.environment["MB_DEBUG"] == "1
 
 private func debugLog(_ message: @autoclosure () -> String) {
     guard debugLogging else { return }
-    FileHandle.standardError.write(Data(("MouseBridge: " + message() + "\n").utf8))
+    FileHandle.standardError.write(Data(("Bridge: " + message() + "\n").utf8))
 }
 
 private func permissionsSnapshot() -> [String: Any] {
