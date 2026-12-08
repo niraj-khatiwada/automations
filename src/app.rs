@@ -19,6 +19,7 @@ use crate::microphone::MicrophoneController;
 use crate::model::{
     Automation, Key, KeyAction, MAX_LONG_PRESS_DELAY_MS, MAX_POINTER_SPEED, MAX_SCROLL_SPEED,
     MIN_LONG_PRESS_DELAY_MS, MIN_POINTER_SPEED, MIN_SCROLL_SPEED, Modifiers, Store,
+    default_pin_to_top_hotkey,
 };
 use crate::speaker::SpeakerController;
 use crate::ui;
@@ -29,6 +30,7 @@ pub enum Page {
     Speaker,
     Orca,
     Microphone,
+    PinToTop,
     Permissions,
     Settings,
 }
@@ -49,6 +51,8 @@ pub struct Automations {
     pub(crate) key_capture: Option<KeyCaptureTarget>,
     short_capture_focus: FocusHandle,
     long_capture_focus: FocusHandle,
+    pin_capture_focus: FocusHandle,
+    pub(crate) pin_hotkey_error: Option<String>,
     key_capture_subscription: Option<Subscription>,
     pub(crate) confirm_delete_for: Option<String>,
     pub(crate) mouse_devices: Vec<MouseDevice>,
@@ -72,6 +76,7 @@ impl Automations {
     pub fn new(mut store: Store, cx: &mut Context<Self>) -> Self {
         let short_capture_focus = cx.focus_handle();
         let long_capture_focus = cx.focus_handle();
+        let pin_capture_focus = cx.focus_handle();
         let mut engine = Engine::new();
         engine.apply(&store.automations, store.scroll_speed);
         let speaker =
@@ -80,6 +85,15 @@ impl Automations {
         microphone.bootstrap_if_enabled();
 
         let bridge_version = bridge::version();
+        let pin_hotkey_ok = bridge::set_pin_to_top_hotkey(
+            store.pin_to_top_hotkey.key.virtual_key(),
+            store.pin_to_top_hotkey.modifiers.flags(),
+        );
+        let pin_hotkey_error = if pin_hotkey_ok {
+            None
+        } else {
+            Some("That shortcut is already in use. Choose another one.".to_string())
+        };
         let mouse_devices = bridge::mouse_devices();
         let launch_at_login = bridge::launch_at_login();
         let orca_menu_bar =
@@ -204,6 +218,8 @@ impl Automations {
             key_capture: None,
             short_capture_focus,
             long_capture_focus,
+            pin_capture_focus,
+            pin_hotkey_error,
             key_capture_subscription: None,
             confirm_delete_for: None,
             mouse_devices,
@@ -515,11 +531,7 @@ impl Automations {
         cx.notify();
     }
 
-    pub(crate) fn set_mic_preferred_device(
-        &mut self,
-        uid: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_mic_preferred_device(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
         self.microphone.set_preferred_device(uid, &mut self.store);
         cx.notify();
     }
@@ -626,6 +638,7 @@ impl Automations {
         match target {
             KeyCaptureTarget::Short => &self.short_capture_focus,
             KeyCaptureTarget::LongPress => &self.long_capture_focus,
+            KeyCaptureTarget::PinToTop => &self.pin_capture_focus,
         }
     }
 
@@ -645,15 +658,23 @@ impl Automations {
         let Some((key, implied_shift)) = Key::from_keystroke(&event.keystroke.key) else {
             return;
         };
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
 
         let modifiers = Modifiers {
             command: event.keystroke.modifiers.platform,
             option: event.keystroke.modifiers.alt,
             control: event.keystroke.modifiers.control,
             shift: event.keystroke.modifiers.shift || implied_shift,
+        };
+
+        if target == KeyCaptureTarget::PinToTop {
+            self.key_capture = None;
+            self.key_capture_subscription = None;
+            self.set_pin_to_top_hotkey(KeyAction { key, modifiers }, cx);
+            return;
+        }
+
+        let Some(id) = self.selected.clone() else {
+            return;
         };
 
         if let Some(automation) = self.store.get_mut(&id) {
@@ -667,6 +688,7 @@ impl Automations {
                         action.modifiers = modifiers;
                     }
                 }
+                KeyCaptureTarget::PinToTop => {}
             }
         }
 
@@ -675,6 +697,30 @@ impl Automations {
         self.store.save();
         self.sync_engine();
         cx.notify();
+    }
+
+    pub(crate) fn set_pin_to_top_hotkey(&mut self, action: KeyAction, cx: &mut Context<Self>) {
+        if !action.modifiers.command && !action.modifiers.option && !action.modifiers.control {
+            self.pin_hotkey_error =
+                Some("Use at least one modifier (⌘, ⌥, or ⌃).".into());
+            cx.notify();
+            return;
+        }
+
+        let ok = bridge::set_pin_to_top_hotkey(action.key.virtual_key(), action.modifiers.flags());
+        if ok {
+            self.store.pin_to_top_hotkey = action;
+            self.store.save();
+            self.pin_hotkey_error = None;
+        } else {
+            self.pin_hotkey_error =
+                Some("That shortcut is already in use. Choose another one.".into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_pin_to_top_hotkey(&mut self, cx: &mut Context<Self>) {
+        self.set_pin_to_top_hotkey(default_pin_to_top_hotkey(), cx);
     }
 
     pub(crate) fn toggle_modifier(&mut self, id: &str, modifier: Modifier, cx: &mut Context<Self>) {
@@ -796,6 +842,7 @@ impl Automations {
         let speaker_active = self.page == Page::Speaker;
         let orca_active = self.page == Page::Orca;
         let mic_active = self.page == Page::Microphone;
+        let pin_active = self.page == Page::PinToTop;
         let permissions_active = self.page == Page::Permissions;
         let settings_active = self.page == Page::Settings;
         let enabled = self.store.enabled_count();
@@ -866,6 +913,15 @@ impl Automations {
                                 cx,
                             ))
                             .child(ui::nav_item(
+                                "nav-pin-to-top",
+                                "Pin to Top",
+                                IconName::Pin,
+                                pin_active,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_page(Page::PinToTop, cx)),
+                                cx,
+                            ))
+                            .child(ui::nav_item(
                                 "nav-keyboard",
                                 "Keyboard",
                                 IconName::Keyboard,
@@ -908,51 +964,53 @@ impl Automations {
                             )),
                     ),
             )
-            .children(issue.map(|(color, title, detail, needs_permission, show_counts)| {
-                v_flex()
-                    .p(px(12.))
-                    .gap(px(8.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .p(px(11.))
-                            .gap(px(7.))
-                            .rounded(px(9.))
-                            .bg(theme.sidebar_accent.opacity(0.55))
-                            .child(
-                                h_flex()
-                                    .gap(px(7.))
-                                    .child(ui::status_dot(color))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_medium()
-                                            .text_color(theme.sidebar_foreground)
-                                            .child(title),
-                                    )
-                                    .child(div().flex_1())
-                                    .children(show_counts.then(|| {
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("{enabled}/{total}"))
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(detail),
-                            ),
-                    )
-                    .children(needs_permission.then(|| {
-                        div()
-                            .px(px(2.))
-                            .text_size(px(9.5))
-                            .text_color(theme.muted_foreground.opacity(0.8))
-                            .child("Permissions handled in this app")
-                    }))
-            }))
+            .children(
+                issue.map(|(color, title, detail, needs_permission, show_counts)| {
+                    v_flex()
+                        .p(px(12.))
+                        .gap(px(8.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .p(px(11.))
+                                .gap(px(7.))
+                                .rounded(px(9.))
+                                .bg(theme.sidebar_accent.opacity(0.55))
+                                .child(
+                                    h_flex()
+                                        .gap(px(7.))
+                                        .child(ui::status_dot(color))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_medium()
+                                                .text_color(theme.sidebar_foreground)
+                                                .child(title),
+                                        )
+                                        .child(div().flex_1())
+                                        .children(show_counts.then(|| {
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{enabled}/{total}"))
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail),
+                                ),
+                        )
+                        .children(needs_permission.then(|| {
+                            div()
+                                .px(px(2.))
+                                .text_size(px(9.5))
+                                .text_color(theme.muted_foreground.opacity(0.8))
+                                .child("Permissions handled in this app")
+                        }))
+                }),
+            )
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -995,6 +1053,7 @@ impl Automations {
             Page::Speaker => self.speaker_page(cx).into_any_element(),
             Page::Orca => self.orca_page(cx).into_any_element(),
             Page::Microphone => self.microphone_page(cx).into_any_element(),
+            Page::PinToTop => self.pin_to_top_page(cx).into_any_element(),
             Page::Permissions => self.permissions_page(cx).into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
         }
@@ -1005,7 +1064,7 @@ impl Automations {
             Page::Mouse if self.selected.is_some() => Some(self.inspector(cx).into_any_element()),
             Page::Mouse => Some(self.mouse_details(cx).into_any_element()),
             Page::Speaker => Some(self.speaker_details(cx).into_any_element()),
-            Page::Orca | Page::Microphone => None,
+            Page::Orca | Page::Microphone | Page::PinToTop => None,
             Page::Permissions => None,
             Page::Settings => None,
         }
@@ -1056,6 +1115,7 @@ impl Automations {
 pub(crate) enum KeyCaptureTarget {
     Short,
     LongPress,
+    PinToTop,
 }
 
 #[derive(Clone, Copy)]

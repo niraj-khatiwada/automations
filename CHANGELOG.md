@@ -17,6 +17,7 @@ All notable changes to **Automations** are documented in this file.
   - Added a **Pin window to top** submenu to the status bar menu that lists the windows on the current display and pins one above other apps.
   - Pinned windows are mirrored with ScreenCaptureKit in a borderless floating `NSPanel` at `NSFloatingWindowLevel`, follow the source window's frame, join all Spaces/full-screen, and hide while the source app is frontmost.
   - Clicking or scrolling the mirror brings the source app forward and replays the gesture, so the first interaction acts immediately. Includes **Unpin All**, Screen Recording permission handling, and `NSScreenCaptureUsageDescription`.
+  - Added a **Pin to Top** page with a configurable global shortcut (default **⌘⇧P**) that pins or unpins the focused window from any app.
 
 ### Changed & Fixed
 - **Clean Virtual Mic Naming & Issue-Only Sidebar Status Chrome:**
@@ -26,4 +27,5 @@ All notable changes to **Automations** are documented in this file.
 - **Sample Rate Stability:** Restricted Clean Mic's supported sample rates to `44100` / `48000 Hz` (default `48000 Hz`) so `AUVoiceProcessor` never drops the virtual mic to `16000 Hz` mid-session.
 - **Fast On-Demand Wake & Lazy Model Warmup:** Loaded `MODEL_CACHE` lazily on the worker thread using `thread::park`/`unpark` wakeups (`~0.6–2 ms` first chunk) with `1.5 s` reader idle grace period, stream retry/built-in fallback, and heartbeat self-healing.
 - **Swift Bridge Rename:** Renamed `swift/MouseBridge` to `swift/Bridge`, the Swift module/library to `Bridge`, and `include/mouse_bridge.h` to `include/bridge.h`; the C ABI symbols keep the `mb_` prefix.
+- **Pin Window Sibling Order:** Keep a pinned window above other windows of the same app, raise that exact window (not just its app) when the mirror is clicked, and debounce mirror visibility using exact Accessibility window IDs so interacting with the pinned window no longer flashes.
 - **Speaker Keep-Alive Through Silent Streams:** Keep-alive now plays the -70 dBFS clip even when CoreAudio reports another output stream open (for example iPhone Mirroring or paused media), retries 30 seconds after a skipped attempt or sleep/wake gap, writes rolling `~/Library/Logs/Automations/speaker.log` diagnostics, and shows `Ready · stream active` instead of `Audio playing`.

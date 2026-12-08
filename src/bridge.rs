@@ -402,6 +402,12 @@ pub fn open_orca() {
     imp::open_orca()
 }
 
+/// Register the global Pin to Top shortcut. Returns false when macOS refuses
+/// the shortcut (for example it is already taken).
+pub fn set_pin_to_top_hotkey(key_code: u16, flags: u64) -> bool {
+    imp::set_pin_to_top_hotkey(key_code, flags)
+}
+
 /// Install the menu bar item. Safe to call more than once.
 pub fn install_menu_bar(app_name: &str) {
     imp::install_menu_bar(app_name);
@@ -544,9 +550,9 @@ mod imp {
     use super::MenuBarAudioSnapshot;
     use super::{
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
-        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus,
-        MenuBarSelectInputFn, MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList,
-        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MenuBarSelectInputFn,
+        MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList, OrcaMenuBarStatus, PermissionKind,
+        Permissions, PointerSpeedStatus,
     };
 
     unsafe extern "C" {
@@ -561,6 +567,7 @@ mod imp {
         fn mb_orca_menu_bar_status() -> *mut c_char;
         fn mb_set_orca_menu_bar(enabled: i32, activity_only: i32) -> *mut c_char;
         fn mb_open_orca();
+        fn mb_pintotop_set_hotkey(key_code: u32, flags: u64) -> i32;
         fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
         fn mb_engine_stop() -> *mut c_char;
         fn mb_engine_status() -> *mut c_char;
@@ -588,14 +595,21 @@ mod imp {
         );
         fn mb_clean_mic_status() -> *mut c_char;
         fn mb_clean_mic_revision() -> u64;
-        fn mb_clean_mic_set_config(on_demand: i32, preferred_physical_uid: *const c_char) -> *mut c_char;
+        fn mb_clean_mic_set_config(
+            on_demand: i32,
+            preferred_physical_uid: *const c_char,
+        ) -> *mut c_char;
         fn mb_clean_mic_start() -> *mut c_char;
         fn mb_clean_mic_stop() -> *mut c_char;
         fn mb_clean_mic_restore_default_input(preferred_uid: *const c_char) -> i32;
         fn mb_clean_mic_request_permission() -> *mut c_char;
         fn mb_clean_mic_open_mic_settings();
         fn mb_clean_mic_install_driver() -> *mut c_char;
-        fn mb_clean_mic_push_audio(samples: *const f32, frame_count: u32, out_sample_rate: *mut f64) -> i32;
+        fn mb_clean_mic_push_audio(
+            samples: *const f32,
+            frame_count: u32,
+            out_sample_rate: *mut f64,
+        ) -> i32;
         fn mb_clean_mic_log(is_error: i32, message: *const c_char);
         fn mb_free(pointer: *mut c_char);
     }
@@ -697,6 +711,10 @@ mod imp {
 
     pub fn open_orca() {
         unsafe { mb_open_orca() };
+    }
+
+    pub fn set_pin_to_top_hotkey(key_code: u16, flags: u64) -> bool {
+        unsafe { mb_pintotop_set_hotkey(u32::from(key_code), flags) != 0 }
     }
 
     pub fn install_menu_bar(app_name: &str) {
@@ -808,11 +826,7 @@ mod imp {
         let count = u32::try_from(samples.len()).ok()?;
         let mut rate = 0.0_f64;
         let ok = unsafe { mb_clean_mic_push_audio(samples.as_ptr(), count, &mut rate) != 0 };
-        if ok && rate > 0.0 {
-            Some(rate)
-        } else {
-            None
-        }
+        if ok && rate > 0.0 { Some(rate) } else { None }
     }
 
     pub fn clean_mic_log(is_error: bool, message: &str) {
@@ -828,9 +842,9 @@ mod imp {
     use super::MenuBarAudioSnapshot;
     use super::{
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
-        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus,
-        MenuBarSelectInputFn, MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList,
-        OrcaMenuBarStatus, PermissionKind, Permissions, PointerSpeedStatus,
+        DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MenuBarSelectInputFn,
+        MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList, OrcaMenuBarStatus, PermissionKind,
+        Permissions, PointerSpeedStatus,
     };
 
     pub fn version() -> String {
@@ -904,6 +918,10 @@ mod imp {
     }
 
     pub fn open_orca() {}
+
+    pub fn set_pin_to_top_hotkey(_key_code: u16, _flags: u64) -> bool {
+        false
+    }
 
     pub fn install_menu_bar(_app_name: &str) {}
 

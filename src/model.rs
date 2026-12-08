@@ -493,6 +493,18 @@ pub struct KeyAction {
     pub modifiers: Modifiers,
 }
 
+/// Default global shortcut for pinning or unpinning the focused window.
+pub fn default_pin_to_top_hotkey() -> KeyAction {
+    KeyAction {
+        key: Key::Custom(0x23), // P
+        modifiers: Modifiers {
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        },
+    }
+}
+
 impl KeyAction {
     pub const fn returning() -> Self {
         Self {
@@ -676,6 +688,9 @@ struct StoreFile {
     /// Whether Automations currently owns macOS default input device routing.
     #[serde(default)]
     mic_default_overridden: bool,
+    /// Global shortcut that pins or unpins the focused window.
+    #[serde(default = "default_pin_to_top_hotkey")]
+    pin_to_top_hotkey: KeyAction,
     /// Legacy toggle kept for one-time migration.
     #[serde(default, skip_serializing)]
     hex_clean_mic: Option<bool>,
@@ -696,6 +711,7 @@ pub struct Store {
     pub mic_preferred_device: Option<String>,
     pub mic_saved_default_uid: Option<String>,
     pub mic_default_overridden: bool,
+    pub pin_to_top_hotkey: KeyAction,
     path: PathBuf,
     pub save_error: Option<String>,
 }
@@ -728,6 +744,7 @@ impl Store {
             mic_preferred_device: None,
             mic_saved_default_uid: None,
             mic_default_overridden: false,
+            pin_to_top_hotkey: default_pin_to_top_hotkey(),
             path,
             save_error: None,
         };
@@ -763,6 +780,7 @@ impl Store {
                         store.mic_preferred_device = file.mic_preferred_device;
                         store.mic_saved_default_uid = file.mic_saved_default_uid;
                         store.mic_default_overridden = file.mic_default_overridden;
+                        store.pin_to_top_hotkey = file.pin_to_top_hotkey;
                         if version < STORE_VERSION {
                             migrate_v1_to_v2(&mut store.automations);
                         }
@@ -820,6 +838,7 @@ impl Store {
             mic_preferred_device: self.mic_preferred_device.clone(),
             mic_saved_default_uid: self.mic_saved_default_uid.clone(),
             mic_default_overridden: self.mic_default_overridden,
+            pin_to_top_hotkey: self.pin_to_top_hotkey,
             hex_clean_mic: None,
         };
         let json = match serde_json::to_string_pretty(&file) {
@@ -1076,6 +1095,7 @@ mod tests {
             mic_preferred_device: None,
             mic_saved_default_uid: None,
             mic_default_overridden: false,
+            pin_to_top_hotkey: default_pin_to_top_hotkey(),
             path: PathBuf::new(),
             save_error: None,
         };
@@ -1108,6 +1128,7 @@ mod tests {
             mic_preferred_device: Some("usb-mic-uid".into()),
             mic_saved_default_uid: Some("BuiltInMicrophoneDevice".into()),
             mic_default_overridden: true,
+            pin_to_top_hotkey: default_pin_to_top_hotkey(),
             path: path.clone(),
             save_error: None,
         };
@@ -1153,6 +1174,19 @@ mod tests {
         assert!(file.mic_saved_default_uid.is_none());
         assert!(!file.mic_default_overridden);
         assert!(file.hex_clean_mic.is_none());
+        assert_eq!(file.pin_to_top_hotkey.key.virtual_key(), 0x23);
+        assert!(file.pin_to_top_hotkey.modifiers.command);
+        assert!(file.pin_to_top_hotkey.modifiers.shift);
+    }
+
+    #[test]
+    fn pin_to_top_hotkey_defaults_to_command_shift_p() {
+        let action = default_pin_to_top_hotkey();
+        assert_eq!(action.key.virtual_key(), 0x23);
+        assert!(action.modifiers.command);
+        assert!(action.modifiers.shift);
+        assert!(!action.modifiers.option);
+        assert!(!action.modifiers.control);
     }
 
     #[test]
@@ -1238,6 +1272,7 @@ mod tests {
             mic_preferred_device: None,
             mic_saved_default_uid: None,
             mic_default_overridden: false,
+            pin_to_top_hotkey: default_pin_to_top_hotkey(),
             path: PathBuf::new(),
             save_error: None,
         };

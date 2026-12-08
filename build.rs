@@ -84,6 +84,7 @@ fn main() {
         "CoreAudio",
         "AudioToolbox",
         "AVFoundation",
+        "Carbon",
         "CoreGraphics",
         "CoreMedia",
         "CoreVideo",

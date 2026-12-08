@@ -1423,6 +1423,7 @@ impl Automations {
         let suffix = match target {
             KeyCaptureTarget::Short => "short",
             KeyCaptureTarget::LongPress => "long",
+            KeyCaptureTarget::PinToTop => "pin",
         };
         let field_id = format!("key-capture-{id}-{suffix}");
         let cancel_id = format!("key-capture-cancel-{id}-{suffix}");

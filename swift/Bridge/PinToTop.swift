@@ -13,8 +13,10 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Carbon
 import CoreMedia
 import CoreVideo
+import Darwin
 import ScreenCaptureKit
 
 private let pinDebug = ProcessInfo.processInfo.environment["MB_DEBUG"] == "1"
@@ -95,6 +97,7 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
     let windowID: CGWindowID
     let pid: pid_t
     let appName: String
+    var title: String
     let panel: PinPanel
     let videoView: PinVideoView
     let config: SCStreamConfiguration
@@ -102,11 +105,15 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
     var lastQuartzFrame: CGRect
     var lastPixelSize: CGSize
     var scale: CGFloat
+    var desiredVisible = false
+    var desiredSince = Date.distantPast
+    var suppressUntil = Date.distantPast
 
     init(
         windowID: CGWindowID,
         pid: pid_t,
         appName: String,
+        title: String,
         panel: PinPanel,
         videoView: PinVideoView,
         config: SCStreamConfiguration,
@@ -117,6 +124,7 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
         self.windowID = windowID
         self.pid = pid
         self.appName = appName
+        self.title = title
         self.panel = panel
         self.videoView = videoView
         self.config = config
@@ -160,13 +168,33 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
 
 @available(macOS 12.3, *)
 final class PinToTopController: NSObject {
+    private typealias AXWindowIDFunction = @convention(c) (
+        AXUIElement,
+        UnsafeMutablePointer<CGWindowID>
+    ) -> AXError
+
     static let shared = PinToTopController()
+
+    /// Maps an Accessibility window to its CGWindowID. This is the only
+    /// reliable way to tell two same-frame windows of one app apart.
+    private static let axWindowIDFunction: AXWindowIDFunction? = {
+        guard
+            let symbol = dlsym(
+                UnsafeMutableRawPointer(bitPattern: -2),
+                "_AXUIElementGetWindow"
+            )
+        else { return nil }
+        return unsafeBitCast(symbol, to: AXWindowIDFunction.self)
+    }()
 
     private var pins: [CGWindowID: Pin] = [:]
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var terminateObserver: NSObjectProtocol?
-    private var clickMonitor: Any?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private var hotKeyCounter: UInt32 = 0
+    private var lastExternalPID: pid_t = 0
 
     private override init() {
         super.init()
@@ -174,8 +202,14 @@ final class PinToTopController: NSObject {
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            self?.updateVisibility()
+        ) { [weak self] notification in
+            guard let self else { return }
+            if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
+                as? NSRunningApplication,
+               app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                self.lastExternalPID = app.processIdentifier
+            }
+            self.updateVisibility()
         }
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -184,13 +218,11 @@ final class PinToTopController: NSObject {
         ) { [weak self] _ in
             self?.unpinAll()
         }
-        // The panel normally receives the click itself. This monitor is a
-        // fallback for the first click after another app was active.
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
-            self?.handleGlobalClick()
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            lastExternalPID = front.processIdentifier
         }
+        installHotKeyHandler()
     }
 
     // MARK: - Menu
@@ -429,6 +461,7 @@ final class PinToTopController: NSObject {
             windowID: window.windowID,
             pid: window.owningApplication?.processID ?? 0,
             appName: window.owningApplication?.applicationName ?? "App",
+            title: window.title ?? "",
             panel: panel,
             videoView: videoView,
             config: config,
@@ -489,37 +522,222 @@ final class PinToTopController: NSObject {
         }
     }
 
-    private func handleGlobalClick() {
-        let point = NSEvent.mouseLocation
-        for pin in pins.values where pin.panel.isVisible && pin.panel.frame.contains(point) {
-            pinLog("global click in mirror")
-            activate(pin)
+    // MARK: - Global shortcut
+
+    func setHotkey(keyCode: UInt32, flags: UInt64) -> Bool {
+        guard keyCode != 0 else {
+            unregisterHotKey()
+            return true
+        }
+        installHotKeyHandler()
+
+        var carbonModifiers: UInt32 = 0
+        if flags & 0x0010_0000 != 0 { carbonModifiers |= UInt32(cmdKey) }
+        if flags & 0x0002_0000 != 0 { carbonModifiers |= UInt32(shiftKey) }
+        if flags & 0x0008_0000 != 0 { carbonModifiers |= UInt32(optionKey) }
+        if flags & 0x0004_0000 != 0 { carbonModifiers |= UInt32(controlKey) }
+
+        hotKeyCounter &+= 1
+        let hotKeyID = EventHotKeyID(
+            signature: OSType(0x5049_4E54), // 'PINT'
+            id: hotKeyCounter
+        )
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            keyCode,
+            carbonModifiers,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        guard status == noErr, let ref else {
+            pinLog("hotkey register failed: \(status)")
+            return false
+        }
+        if let old = hotKeyRef {
+            UnregisterEventHotKey(old)
+        }
+        hotKeyRef = ref
+        pinLog("hotkey registered key=\(keyCode) mods=\(carbonModifiers)")
+        return true
+    }
+
+    private func unregisterHotKey() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+    }
+
+    private func installHotKeyHandler() {
+        guard hotKeyHandler == nil else { return }
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let handler: EventHandlerUPP = { _, _, userData in
+            guard let userData else { return OSStatus(eventNotHandledErr) }
+            let controller = Unmanaged<PinToTopController>
+                .fromOpaque(userData)
+                .takeUnretainedValue()
+            controller.toggleFrontmostPin()
+            return noErr
+        }
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            handler,
+            1,
+            &eventType,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &hotKeyHandler
+        )
+        if status != noErr {
+            pinLog("hotkey handler install failed: \(status)")
+        }
+    }
+
+    private func toggleFrontmostPin() {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
+        let pid = front?.processIdentifier == ownPID
+            ? lastExternalPID
+            : front?.processIdentifier
+        guard let pid, pid > 0 else {
+            NSSound.beep()
             return
+        }
+        guard let focused = focusedWindow(pid: pid),
+              let windowID = axWindowID(focused) else {
+            pinLog("hotkey: no focused window for pid \(pid)")
+            NSSound.beep()
+            return
+        }
+        pinLog("hotkey: toggle window \(windowID) pid \(pid)")
+        if pins[windowID] != nil {
+            removePin(windowID: windowID)
+        } else {
+            pin(windowID)
         }
     }
 
     private func activate(_ pin: Pin, event: NSEvent? = nil) {
+        pin.suppressUntil = Date().addingTimeInterval(0.6)
+        pin.desiredVisible = false
+        pin.desiredSince = Date()
         pin.panel.orderOut(nil)
         guard pin.pid > 0 else { return }
 
-        // NSRunningApplication.activate is advisory on modern macOS. The
-        // Accessibility frontmost attribute is authoritative and this app
-        // already has Accessibility for the mouse engine.
-        let appElement = AXUIElementCreateApplication(pin.pid)
-        let result = AXUIElementSetAttributeValue(
-            appElement,
-            kAXFrontmostAttribute as CFString,
-            kCFBooleanTrue
-        )
-        pinLog("activate pid=\(pin.pid) ax=\(result.rawValue)")
-        if result != .success {
-            NSRunningApplication(processIdentifier: pin.pid)?
-                .activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
-        }
+        focus(pin)
 
         if let event {
             forward(event)
         }
+    }
+
+    /// Brings the exact pinned window forward, not just its app. Activating an
+    /// app with several windows otherwise raises whichever window was last
+    /// key, which is why a pinned sibling could stay buried.
+    private func focus(_ pin: Pin) {
+        let appElement = AXUIElementCreateApplication(pin.pid)
+
+        // NSRunningApplication.activate is advisory on modern macOS. The
+        // Accessibility frontmost attribute is authoritative and this app
+        // already has Accessibility for the mouse engine.
+        let front = AXUIElementSetAttributeValue(
+            appElement,
+            kAXFrontmostAttribute as CFString,
+            kCFBooleanTrue
+        )
+
+        if let windows = axValue(appElement, kAXWindowsAttribute) as? [AXUIElement] {
+            let target = windows.first(where: { axWindowID($0) == pin.windowID })
+                ?? matchingWindow(for: pin, in: windows)
+            if let target {
+                AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(
+                    target,
+                    kAXMainAttribute as CFString,
+                    kCFBooleanTrue
+                )
+                AXUIElementSetAttributeValue(
+                    target,
+                    kAXFocusedAttribute as CFString,
+                    kCFBooleanTrue
+                )
+            }
+        }
+
+        pinLog("activate pid=\(pin.pid) ax=\(front.rawValue)")
+        if front != .success {
+            NSRunningApplication(processIdentifier: pin.pid)?
+                .activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        }
+    }
+
+    private func matchingWindow(for pin: Pin, in windows: [AXUIElement]) -> AXUIElement? {
+        let target = pin.lastQuartzFrame
+        var best: (window: AXUIElement, score: CGFloat, titleMatches: Bool)?
+
+        for window in windows {
+            guard let frame = axFrame(window) else { continue }
+            let score =
+                abs(frame.origin.x - target.origin.x)
+                + abs(frame.origin.y - target.origin.y)
+                + abs(frame.width - target.width)
+                + abs(frame.height - target.height)
+            if score > 12 { continue }
+
+            let title = axString(window, kAXTitleAttribute)
+            let titleMatches = titlesMatch(pin.title, title)
+
+            if let current = best {
+                if titleMatches && !current.titleMatches {
+                    best = (window, score, true)
+                } else if titleMatches == current.titleMatches && score < current.score {
+                    best = (window, score, titleMatches)
+                }
+            } else {
+                best = (window, score, titleMatches)
+            }
+        }
+        return best?.window
+    }
+
+    private func titlesMatch(_ left: String, _ right: String) -> Bool {
+        let a = left.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = right.trimmingCharacters(in: .whitespacesAndNewlines)
+        if a.isEmpty || b.isEmpty { return false }
+        // ScreenCaptureKit reports the window title; Accessibility may append
+        // the app name ("Home / X" vs "Home / X - Brave Canary").
+        return a == b || a.hasPrefix(b) || b.hasPrefix(a)
+    }
+
+    private func axValue(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        return value
+    }
+
+    private func axString(_ element: AXUIElement, _ attribute: String) -> String {
+        (axValue(element, attribute) as? String) ?? ""
+    }
+
+    private func axFrame(_ element: AXUIElement) -> CGRect? {
+        guard
+            let positionValue = axValue(element, kAXPositionAttribute),
+            let sizeValue = axValue(element, kAXSizeAttribute),
+            CFGetTypeID(positionValue) == AXValueGetTypeID(),
+            CFGetTypeID(sizeValue) == AXValueGetTypeID()
+        else { return nil }
+
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard
+            AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+            AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: position, size: size)
     }
 
     /// Replays the click or scroll that activated the mirror so the first
@@ -613,12 +831,15 @@ final class PinToTopController: NSObject {
             return
         }
 
-        let infos = windowInfoMap()
+        let snapshot = windowSnapshot()
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let now = Date()
 
         for (id, pin) in pins {
-            guard let info = infos[id] else {
+            guard let info = snapshot.frames[id] else {
                 if pin.panel.isVisible { pin.panel.orderOut(nil) }
+                pin.desiredVisible = false
+                pin.desiredSince = now
                 continue
             }
 
@@ -633,38 +854,119 @@ final class PinToTopController: NSObject {
             } else {
                 pin.lastQuartzFrame = info
             }
+            if let name = snapshot.names[id], !name.isEmpty {
+                pin.title = name
+            }
 
-            if frontmost == pin.pid {
-                if pin.panel.isVisible { pin.panel.orderOut(nil) }
-            } else if !pin.panel.isVisible {
-                pin.panel.orderFrontRegardless()
+            let shouldShow = shouldShowMirror(
+                pin: pin,
+                frontmost: frontmost,
+                snapshot: snapshot,
+                now: now
+            )
+            if shouldShow != pin.desiredVisible {
+                pin.desiredVisible = shouldShow
+                pin.desiredSince = now
+            }
+
+            // Debounce the transition. Window order and key-window state can
+            // flicker for a frame while an app raises a window; waiting a
+            // beat keeps the mirror from flashing on every click.
+            guard now.timeIntervalSince(pin.desiredSince) >= 0.15 else { continue }
+            if shouldShow {
+                if !pin.panel.isVisible { pin.panel.orderFrontRegardless() }
+            } else if pin.panel.isVisible {
+                pin.panel.orderOut(nil)
             }
         }
+    }
+
+    private func shouldShowMirror(
+        pin: Pin,
+        frontmost: pid_t?,
+        snapshot: WindowSnapshot,
+        now: Date
+    ) -> Bool {
+        guard snapshot.frames[pin.windowID] != nil else { return false }
+        if now < pin.suppressUntil { return false }
+        guard frontmost == pin.pid else { return true }
+
+        // The app is active. Hide the mirror only when the pinned window is
+        // the window the app is actually using; if a sibling window is key,
+        // keep the mirror above it.
+        if let focused = focusedWindow(for: pin) {
+            if let focusedID = axWindowID(focused) {
+                return focusedID != pin.windowID
+            }
+            return !axWindowMatches(pin, focused)
+        }
+        return snapshot.fronts[pin.pid] != pin.windowID
+    }
+
+    private func axWindowID(_ window: AXUIElement) -> CGWindowID? {
+        guard let function = Self.axWindowIDFunction else { return nil }
+        var id: CGWindowID = 0
+        guard function(window, &id) == .success, id != 0 else { return nil }
+        return id
+    }
+
+    private func focusedWindow(for pin: Pin) -> AXUIElement? {
+        focusedWindow(pid: pin.pid)
+    }
+
+    private func focusedWindow(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        guard
+            let value = axValue(app, kAXFocusedWindowAttribute),
+            CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private func axWindowMatches(_ pin: Pin, _ window: AXUIElement) -> Bool {
+        guard let frame = axFrame(window) else { return false }
+        let target = pin.lastQuartzFrame
+        let score =
+            abs(frame.origin.x - target.origin.x)
+            + abs(frame.origin.y - target.origin.y)
+            + abs(frame.width - target.width)
+            + abs(frame.height - target.height)
+        if score > 12 { return false }
+
+        let title = axString(window, kAXTitleAttribute)
+        if !pin.title.isEmpty && !title.isEmpty {
+            return titlesMatch(pin.title, title)
+        }
+        return true
     }
 
     private func updateVisibility() {
-        let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        for pin in pins.values {
-            if frontmost == pin.pid {
-                if pin.panel.isVisible { pin.panel.orderOut(nil) }
-            } else if !pin.panel.isVisible {
-                pin.panel.orderFrontRegardless()
-            }
-        }
+        tick()
     }
 
-    private func windowInfoMap() -> [CGWindowID: CGRect] {
+    private struct WindowSnapshot {
+        var frames: [CGWindowID: CGRect] = [:]
+        var names: [CGWindowID: String] = [:]
+        var fronts: [pid_t: CGWindowID] = [:]
+    }
+
+    private func windowSnapshot() -> WindowSnapshot {
+        var snapshot = WindowSnapshot()
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
-            return [:]
+            return snapshot
         }
 
-        var map: [CGWindowID: CGRect] = [:]
+        // CGWindowListCopyWindowInfo returns windows front-to-back, so the
+        // first layer-0 window for a pid is that app's front window.
         for info in list {
             guard
                 let number = info[kCGWindowNumber as String] as? NSNumber,
+                let pidNumber = info[kCGWindowOwnerPID as String] as? NSNumber,
+                let layerNumber = info[kCGWindowLayer as String] as? NSNumber,
+                layerNumber.intValue == 0,
                 let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                 let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary)
             else { continue }
@@ -673,9 +975,16 @@ final class PinToTopController: NSObject {
             guard NSScreen.screens.contains(where: { $0.frame.contains(centre) }) else {
                 continue
             }
-            map[CGWindowID(number.uint32Value)] = bounds
+
+            let id = CGWindowID(number.uint32Value)
+            let pid = pid_t(pidNumber.int32Value)
+            snapshot.frames[id] = bounds
+            snapshot.names[id] = info[kCGWindowName as String] as? String ?? ""
+            if snapshot.fronts[pid] == nil {
+                snapshot.fronts[pid] = id
+            }
         }
-        return map
+        return snapshot
     }
 
     private func updateStreamSize(_ pin: Pin) {
@@ -760,4 +1069,17 @@ final class PinToTopController: NSObject {
         alert.addButton(withTitle: "OK")
         alert.runModal()
     }
+}
+
+@_cdecl("mb_pintotop_set_hotkey")
+public func mbPinToTopSetHotkey(_ keyCode: UInt32, _ flags: UInt64) -> Int32 {
+    guard #available(macOS 12.3, *) else { return 0 }
+    if Thread.isMainThread {
+        return PinToTopController.shared.setHotkey(keyCode: keyCode, flags: flags) ? 1 : 0
+    }
+    var ok = false
+    DispatchQueue.main.sync {
+        ok = PinToTopController.shared.setHotkey(keyCode: keyCode, flags: flags)
+    }
+    return ok ? 1 : 0
 }

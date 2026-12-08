@@ -7,8 +7,8 @@ home for every workflow that makes the day lighter.
 Some automations lean on AI; many are just a mouse remap, a keyboard shortcut,
 or a small script. They all live in the same library here.
 
-Today the **Mouse**, **Speaker**, **Microphone**, and **Orca** sections are live. **Keyboard**
-and **Shortcuts** are next in the same shell.
+Today the **Mouse**, **Speaker**, **Microphone**, **Orca**, and **Pin to Top**
+sections are live. **Keyboard** and **Shortcuts** are next in the same shell.
 
 ## What works
 
@@ -57,7 +57,8 @@ and **Shortcuts** are next in the same shell.
   the current display. Pick one to keep it visually above other apps. The app
   keeps the real window untouched and mirrors it with ScreenCaptureKit; click
   the mirror to bring the real app forward, or pick the window again to unpin.
-  Needs Screen Recording, not Accessibility.
+  Press **⌘⇧P** anywhere to pin or unpin the focused window; change the shortcut
+  on the **Pin to Top** page. Needs Screen Recording, not Accessibility.
 - **Global Clean Mic:** denoises your physical microphone in real time on CPU using
   the embedded pure-Rust QInt8 `fast-dpdfnet` speech enhancer and exposes
   `Clean Mic (<device>)` through a custom macOS CoreAudio HAL driver (`AutomationsCleanMic.driver`).
@@ -123,12 +124,18 @@ windows on the current display; choosing one creates a live mirror in a
 floating, non-activating panel at the same frame. The source app keeps running
 and keeps its menus, shortcuts and input.
 
-Clicking the mirror brings the source app forward and replays the click, so the
-first click acts immediately; the mirror hides until another app takes focus.
-Choosing the window again in the menu unpins it;
+Clicking the mirror brings the source app forward, raises that exact window,
+and replays the click, so the first click acts immediately. The mirror stays
+above sibling windows of the same app; it hides only while the pinned window is
+the app's front window or another app takes focus, and a short debounce keeps
+clicks from flashing it. Choosing the window again in the menu unpins it;
 **Unpin All** clears everything. Pinned windows follow their source window as
 it moves or resizes, and hide while the source app is frontmost or the window
 is off screen.
+
+The **Pin to Top** page holds the global shortcut. Press it anywhere to pin or
+unpin the focused window; the default is **⌘⇧P**, and you can record another
+combination by clicking the shortcut field.
 
 The first pin asks for **Screen Recording** access. After granting it in
 System Settings → Privacy & Security → Screen Recording, quit and reopen
