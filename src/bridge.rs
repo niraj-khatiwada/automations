@@ -408,6 +408,16 @@ pub fn set_pin_to_top_hotkey(key_code: u16, flags: u64) -> bool {
     imp::set_pin_to_top_hotkey(key_code, flags)
 }
 
+/// Keep pinned windows visible on every workspace, or only the current one.
+pub fn set_pin_show_on_all_spaces(on: bool) {
+    imp::set_pin_show_on_all_spaces(on)
+}
+
+/// Called when the status-menu "Show on all spaces" toggle changes.
+pub fn pin_to_top_show_all_spaces_callback(callback: PinToTopShowAllSpacesFn) {
+    imp::pin_to_top_show_all_spaces_callback(callback)
+}
+
 /// Install the menu bar item. Safe to call more than once.
 pub fn install_menu_bar(app_name: &str) {
     imp::install_menu_bar(app_name);
@@ -448,6 +458,7 @@ pub fn is_window_visible() -> bool {
 
 pub type MenuBarToggleDenoiserFn = unsafe extern "C" fn(i32);
 pub type MenuBarSelectInputFn = unsafe extern "C" fn(*const std::os::raw::c_char);
+pub type PinToTopShowAllSpacesFn = unsafe extern "C" fn(i32);
 
 #[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -552,7 +563,7 @@ mod imp {
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
         DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MenuBarSelectInputFn,
         MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList, OrcaMenuBarStatus, PermissionKind,
-        Permissions, PointerSpeedStatus,
+        Permissions, PointerSpeedStatus, PinToTopShowAllSpacesFn,
     };
 
     unsafe extern "C" {
@@ -568,6 +579,8 @@ mod imp {
         fn mb_set_orca_menu_bar(enabled: i32, activity_only: i32) -> *mut c_char;
         fn mb_open_orca();
         fn mb_pintotop_set_hotkey(key_code: u32, flags: u64) -> i32;
+        fn mb_pintotop_set_show_on_all_spaces(on: i32);
+        fn mb_pintotop_set_show_all_spaces_callback(callback: PinToTopShowAllSpacesFn);
         fn mb_engine_start(config_json: *const c_char) -> *mut c_char;
         fn mb_engine_stop() -> *mut c_char;
         fn mb_engine_status() -> *mut c_char;
@@ -717,6 +730,14 @@ mod imp {
         unsafe { mb_pintotop_set_hotkey(u32::from(key_code), flags) != 0 }
     }
 
+    pub fn set_pin_show_on_all_spaces(on: bool) {
+        unsafe { mb_pintotop_set_show_on_all_spaces(i32::from(on)) };
+    }
+
+    pub fn pin_to_top_show_all_spaces_callback(callback: PinToTopShowAllSpacesFn) {
+        unsafe { mb_pintotop_set_show_all_spaces_callback(callback) };
+    }
+
     pub fn install_menu_bar(app_name: &str) {
         let name = CString::new(app_name).unwrap_or_default();
         unsafe { mb_menu_bar_install(name.as_ptr()) };
@@ -844,7 +865,7 @@ mod imp {
         AudioStatus, CleanMicBridgeStatus, CleanMicPullFn, CleanMicPushFn, CleanMicShutdownFn,
         DriverInstallResult, EngineConfig, EngineStatus, LaunchAtLoginStatus, MenuBarSelectInputFn,
         MenuBarToggleDenoiserFn, MouseDevice, MouseDeviceList, OrcaMenuBarStatus, PermissionKind,
-        Permissions, PointerSpeedStatus,
+        Permissions, PointerSpeedStatus, PinToTopShowAllSpacesFn,
     };
 
     pub fn version() -> String {
@@ -922,6 +943,10 @@ mod imp {
     pub fn set_pin_to_top_hotkey(_key_code: u16, _flags: u64) -> bool {
         false
     }
+
+    pub fn set_pin_show_on_all_spaces(_on: bool) {}
+
+    pub fn pin_to_top_show_all_spaces_callback(_callback: PinToTopShowAllSpacesFn) {}
 
     pub fn install_menu_bar(_app_name: &str) {}
 

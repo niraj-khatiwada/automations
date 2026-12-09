@@ -493,6 +493,11 @@ pub struct KeyAction {
     pub modifiers: Modifiers,
 }
 
+/// Keep pinned windows visible on every workspace by default.
+pub fn default_pin_show_on_all_spaces() -> bool {
+    true
+}
+
 /// Default global shortcut for pinning or unpinning the focused window.
 pub fn default_pin_to_top_hotkey() -> KeyAction {
     KeyAction {
@@ -691,6 +696,9 @@ struct StoreFile {
     /// Global shortcut that pins or unpins the focused window.
     #[serde(default = "default_pin_to_top_hotkey")]
     pin_to_top_hotkey: KeyAction,
+    /// Keep pinned windows visible on every workspace.
+    #[serde(default = "default_pin_show_on_all_spaces")]
+    pin_show_on_all_spaces: bool,
     /// Legacy toggle kept for one-time migration.
     #[serde(default, skip_serializing)]
     hex_clean_mic: Option<bool>,
@@ -712,6 +720,7 @@ pub struct Store {
     pub mic_saved_default_uid: Option<String>,
     pub mic_default_overridden: bool,
     pub pin_to_top_hotkey: KeyAction,
+    pub pin_show_on_all_spaces: bool,
     path: PathBuf,
     pub save_error: Option<String>,
 }
@@ -745,6 +754,7 @@ impl Store {
             mic_saved_default_uid: None,
             mic_default_overridden: false,
             pin_to_top_hotkey: default_pin_to_top_hotkey(),
+            pin_show_on_all_spaces: default_pin_show_on_all_spaces(),
             path,
             save_error: None,
         };
@@ -781,6 +791,7 @@ impl Store {
                         store.mic_saved_default_uid = file.mic_saved_default_uid;
                         store.mic_default_overridden = file.mic_default_overridden;
                         store.pin_to_top_hotkey = file.pin_to_top_hotkey;
+                        store.pin_show_on_all_spaces = file.pin_show_on_all_spaces;
                         if version < STORE_VERSION {
                             migrate_v1_to_v2(&mut store.automations);
                         }
@@ -839,6 +850,7 @@ impl Store {
             mic_saved_default_uid: self.mic_saved_default_uid.clone(),
             mic_default_overridden: self.mic_default_overridden,
             pin_to_top_hotkey: self.pin_to_top_hotkey,
+            pin_show_on_all_spaces: self.pin_show_on_all_spaces,
             hex_clean_mic: None,
         };
         let json = match serde_json::to_string_pretty(&file) {
@@ -1096,6 +1108,7 @@ mod tests {
             mic_saved_default_uid: None,
             mic_default_overridden: false,
             pin_to_top_hotkey: default_pin_to_top_hotkey(),
+            pin_show_on_all_spaces: default_pin_show_on_all_spaces(),
             path: PathBuf::new(),
             save_error: None,
         };
@@ -1129,6 +1142,7 @@ mod tests {
             mic_saved_default_uid: Some("BuiltInMicrophoneDevice".into()),
             mic_default_overridden: true,
             pin_to_top_hotkey: default_pin_to_top_hotkey(),
+            pin_show_on_all_spaces: default_pin_show_on_all_spaces(),
             path: path.clone(),
             save_error: None,
         };
@@ -1177,6 +1191,7 @@ mod tests {
         assert_eq!(file.pin_to_top_hotkey.key.virtual_key(), 0x23);
         assert!(file.pin_to_top_hotkey.modifiers.command);
         assert!(file.pin_to_top_hotkey.modifiers.shift);
+        assert!(file.pin_show_on_all_spaces);
     }
 
     #[test]
@@ -1187,6 +1202,11 @@ mod tests {
         assert!(action.modifiers.shift);
         assert!(!action.modifiers.option);
         assert!(!action.modifiers.control);
+    }
+
+    #[test]
+    fn pin_show_on_all_spaces_defaults_on() {
+        assert!(default_pin_show_on_all_spaces());
     }
 
     #[test]
@@ -1273,6 +1293,7 @@ mod tests {
             mic_saved_default_uid: None,
             mic_default_overridden: false,
             pin_to_top_hotkey: default_pin_to_top_hotkey(),
+            pin_show_on_all_spaces: default_pin_show_on_all_spaces(),
             path: PathBuf::new(),
             save_error: None,
         };

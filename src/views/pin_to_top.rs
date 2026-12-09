@@ -8,6 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement as _,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,6 +35,62 @@ impl Automations {
         } else {
             theme.success
         };
+
+        let show_all = self.store.pin_show_on_all_spaces;
+        let spaces_description = if show_all {
+            "Pinned windows stay visible on every workspace. When a window is \
+             moved off-screen, the mirror stays at its last visible frame and \
+             keeps updating."
+        } else {
+            "Pinned windows are only visible on the workspace where the window \
+             is currently on screen."
+        };
+
+        let spaces_card = ui::card(cx).child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(14.))
+                .p(px(16.))
+                .child(ui::icon_tile(
+                    IconName::Monitor,
+                    34.0,
+                    theme.primary.opacity(0.10),
+                    theme.primary,
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child("Show on all spaces"),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(theme.muted_foreground)
+                                .whitespace_normal()
+                                .child(spaces_description),
+                        ),
+                )
+                .child(
+                    div().flex_shrink_0().pt(px(1.)).child(
+                        Switch::new("pin-show-on-all-spaces")
+                            .checked(show_all)
+                            .accessibility_label("Show pinned windows on all spaces")
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_pin_show_on_all_spaces(*on, cx)
+                            })),
+                    ),
+                ),
+        );
 
         let card = ui::card(cx)
             .child(
@@ -182,7 +239,13 @@ impl Automations {
                                     .max_w(px(980.))
                                     .px(px(30.))
                                     .pb(px(26.))
-                                    .child(card),
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .gap(px(16.))
+                                            .child(spaces_card)
+                                            .child(card),
+                                    ),
                             ),
                         ),
                 ),

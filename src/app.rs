@@ -94,6 +94,10 @@ impl Automations {
         } else {
             Some("That shortcut is already in use. Choose another one.".to_string())
         };
+        bridge::set_pin_show_on_all_spaces(store.pin_show_on_all_spaces);
+        bridge::pin_to_top_show_all_spaces_callback(
+            crate::microphone::on_menu_bar_set_pin_show_all_spaces,
+        );
         let mouse_devices = bridge::mouse_devices();
         let launch_at_login = bridge::launch_at_login();
         let orca_menu_bar =
@@ -721,6 +725,13 @@ impl Automations {
 
     pub(crate) fn reset_pin_to_top_hotkey(&mut self, cx: &mut Context<Self>) {
         self.set_pin_to_top_hotkey(default_pin_to_top_hotkey(), cx);
+    }
+
+    pub(crate) fn set_pin_show_on_all_spaces(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.store.pin_show_on_all_spaces = on;
+        self.store.save();
+        bridge::set_pin_show_on_all_spaces(on);
+        cx.notify();
     }
 
     pub(crate) fn toggle_modifier(&mut self, id: &str, modifier: Modifier, cx: &mut Context<Self>) {

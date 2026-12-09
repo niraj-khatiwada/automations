@@ -19,6 +19,8 @@ import CoreVideo
 import Darwin
 import ScreenCaptureKit
 
+public typealias PinToTopShowAllSpacesFn = @convention(c) (Int32) -> Void
+
 private let pinDebug = ProcessInfo.processInfo.environment["MB_DEBUG"] == "1"
 
 private func pinLog(_ message: @autoclosure () -> String) {
@@ -94,7 +96,7 @@ private final class PinPanel: NSPanel {
 
 @available(macOS 12.3, *)
 private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
-    let windowID: CGWindowID
+    var windowID: CGWindowID
     let pid: pid_t
     let appName: String
     var title: String
@@ -103,11 +105,15 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
     let config: SCStreamConfiguration
     var stream: SCStream?
     var lastQuartzFrame: CGRect
+    var displayFrame: CGRect
     var lastPixelSize: CGSize
     var scale: CGFloat
     var desiredVisible = false
     var desiredSince = Date.distantPast
     var suppressUntil = Date.distantPast
+    var missingSince: Date?
+    var rebinding = false
+    var lastRebindAttempt = Date.distantPast
 
     init(
         windowID: CGWindowID,
@@ -129,6 +135,7 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
         self.videoView = videoView
         self.config = config
         self.lastQuartzFrame = quartzFrame
+        self.displayFrame = quartzFrame
         self.lastPixelSize = pixelSize
         self.scale = scale
         super.init()
@@ -160,7 +167,8 @@ private final class Pin: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.stream === stream else { return }
             PinToTopController.shared.removePin(windowID: self.windowID, error: error)
         }
     }
@@ -195,6 +203,8 @@ final class PinToTopController: NSObject {
     private var hotKeyHandler: EventHandlerRef?
     private var hotKeyCounter: UInt32 = 0
     private var lastExternalPID: pid_t = 0
+    private(set) var showOnAllSpaces = true
+    private var showAllSpacesCallback: PinToTopShowAllSpacesFn?
 
     private override init() {
         super.init()
@@ -260,6 +270,16 @@ final class PinToTopController: NSObject {
             menu.addItem(unpin)
             menu.addItem(.separator())
         }
+
+        let showAll = NSMenuItem(
+            title: "Show on all spaces",
+            action: #selector(toggleShowAllSpaces(_:)),
+            keyEquivalent: ""
+        )
+        showAll.target = self
+        showAll.state = showOnAllSpaces ? .on : .off
+        menu.addItem(showAll)
+        menu.addItem(.separator())
 
         let windows = listWindows()
         if windows.isEmpty {
@@ -334,9 +354,9 @@ final class PinToTopController: NSObject {
             if pid == myPID { continue }
             if bounds.width < 120 || bounds.height < 80 { continue }
 
-            // Window managers such as OmniWM park other Spaces by moving
-            // windows off-screen. Only list windows whose centre is actually
-            // on a display, otherwise the menu fills up with unusable entries.
+            // Tiling window managers and Spaces can park windows off-screen.
+            // Only list windows whose centre is actually on a display,
+            // otherwise the menu fills up with unusable entries.
             let centre = appKitPoint(fromQuartz: CGPoint(x: bounds.midX, y: bounds.midY))
             guard NSScreen.screens.contains(where: { $0.frame.contains(centre) }) else {
                 continue
@@ -391,6 +411,13 @@ final class PinToTopController: NSObject {
         unpinAll()
     }
 
+    @objc private func toggleShowAllSpaces(_ sender: NSMenuItem) {
+        let next = !showOnAllSpaces
+        setShowOnAllSpaces(next)
+        sender.state = next ? .on : .off
+        showAllSpacesCallback?(next ? 1 : 0)
+    }
+
     @objc private func grantScreenRecording(_ sender: NSMenuItem) {
         CGRequestScreenCaptureAccess()
         openScreenRecordingSettings()
@@ -436,7 +463,9 @@ final class PinToTopController: NSObject {
             defer: false
         )
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = showOnAllSpaces
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+            : [.fullScreenAuxiliary, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -523,6 +552,22 @@ final class PinToTopController: NSObject {
     }
 
     // MARK: - Global shortcut
+
+    func setShowAllSpacesCallback(_ callback: PinToTopShowAllSpacesFn?) {
+        showAllSpacesCallback = callback
+    }
+
+    func setShowOnAllSpaces(_ on: Bool) {
+        guard showOnAllSpaces != on else { return }
+        showOnAllSpaces = on
+        let behavior: NSWindow.CollectionBehavior = on
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+            : [.fullScreenAuxiliary, .ignoresCycle]
+        for pin in pins.values {
+            pin.panel.collectionBehavior = behavior
+        }
+        tick()
+    }
 
     func setHotkey(keyCode: UInt32, flags: UInt64) -> Bool {
         guard keyCode != 0 else {
@@ -831,53 +876,120 @@ final class PinToTopController: NSObject {
             return
         }
 
-        let snapshot = windowSnapshot()
+        let allSnapshot = windowSnapshot(options: .optionAll)
+        let onScreenSnapshot = showOnAllSpaces
+            ? nil
+            : windowSnapshot(options: .optionOnScreenOnly)
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let now = Date()
 
         for (id, pin) in pins {
-            guard let info = snapshot.frames[id] else {
-                if pin.panel.isVisible { pin.panel.orderOut(nil) }
-                pin.desiredVisible = false
-                pin.desiredSince = now
+            let allInfo = allSnapshot.frames[id]
+            let visibleInfo = showOnAllSpaces ? allInfo : onScreenSnapshot?.frames[id]
+
+            if !showOnAllSpaces {
+                // Current-workspace mode: the window must be on this Space and
+                // fully visible. Otherwise the pin is hidden.
+                guard let info = visibleInfo, isFullyVisible(info) else {
+                    if allInfo == nil {
+                        if pin.missingSince == nil {
+                            pin.missingSince = now
+                        }
+                        if now.timeIntervalSince(pin.missingSince ?? now) < 30 {
+                            rebindIfNeeded(pin)
+                        }
+                    } else {
+                        pin.missingSince = nil
+                    }
+                    if pin.panel.isVisible { pin.panel.orderOut(nil) }
+                    pin.desiredVisible = false
+                    pin.desiredSince = now
+                    continue
+                }
+
+                pin.missingSince = nil
+                pin.displayFrame = info
+                let previous = pin.lastQuartzFrame
+                let sizeChanged = previous.size != info.size
+                pin.lastQuartzFrame = info
+                if sizeChanged { updateStreamSize(pin) }
+                if let name = allSnapshot.names[id], !name.isEmpty {
+                    pin.title = name
+                }
+
+                let frame = appKitFrame(fromQuartz: info)
+                if pin.panel.frame != frame {
+                    pin.panel.setFrame(frame, display: true)
+                }
+
+                let shouldShow = shouldShowMirror(
+                    pin: pin,
+                    frontmost: frontmost,
+                    snapshot: onScreenSnapshot ?? allSnapshot,
+                    now: now
+                )
+                applyVisibility(pin: pin, shouldShow: shouldShow, now: now)
                 continue
             }
 
-            let frame = appKitFrame(fromQuartz: info)
-            if pin.panel.frame != frame {
-                pin.panel.setFrame(frame, display: true)
+            // All-workspaces mode: keep the pin visible even when the window
+            // is parked off-screen, frozen at its last visible frame.
+            guard let info = allInfo else {
+                if pin.missingSince == nil {
+                    pin.missingSince = now
+                }
+                if now.timeIntervalSince(pin.missingSince ?? now) < 30 {
+                    rebindIfNeeded(pin)
+                }
+                continue
+            }
+            pin.missingSince = nil
+
+            if let name = allSnapshot.names[id], !name.isEmpty {
+                pin.title = name
             }
 
-            if pin.lastQuartzFrame.size != info.size {
-                pin.lastQuartzFrame = info
-                updateStreamSize(pin)
-            } else {
-                pin.lastQuartzFrame = info
+            let fullyVisible = isFullyVisible(info)
+            if fullyVisible {
+                pin.displayFrame = info
             }
-            if let name = snapshot.names[id], !name.isEmpty {
-                pin.title = name
+
+            let previous = pin.lastQuartzFrame
+            let sizeChanged = previous.size != info.size
+            pin.lastQuartzFrame = info
+            if fullyVisible && sizeChanged {
+                updateStreamSize(pin)
+            }
+
+            let frame = appKitFrame(fromQuartz: pin.displayFrame)
+            if pin.panel.frame != frame {
+                pin.panel.setFrame(frame, display: true)
             }
 
             let shouldShow = shouldShowMirror(
                 pin: pin,
                 frontmost: frontmost,
-                snapshot: snapshot,
+                snapshot: allSnapshot,
                 now: now
             )
-            if shouldShow != pin.desiredVisible {
-                pin.desiredVisible = shouldShow
-                pin.desiredSince = now
-            }
+            applyVisibility(pin: pin, shouldShow: shouldShow, now: now)
+        }
+    }
 
-            // Debounce the transition. Window order and key-window state can
-            // flicker for a frame while an app raises a window; waiting a
-            // beat keeps the mirror from flashing on every click.
-            guard now.timeIntervalSince(pin.desiredSince) >= 0.15 else { continue }
-            if shouldShow {
-                if !pin.panel.isVisible { pin.panel.orderFrontRegardless() }
-            } else if pin.panel.isVisible {
-                pin.panel.orderOut(nil)
-            }
+    private func applyVisibility(pin: Pin, shouldShow: Bool, now: Date) {
+        if shouldShow != pin.desiredVisible {
+            pin.desiredVisible = shouldShow
+            pin.desiredSince = now
+        }
+
+        // Debounce the transition. Window order and key-window state can
+        // flicker for a frame while an app raises a window; waiting a beat
+        // keeps the mirror from flashing on every click.
+        guard now.timeIntervalSince(pin.desiredSince) >= 0.15 else { return }
+        if shouldShow {
+            if !pin.panel.isVisible { pin.panel.orderFrontRegardless() }
+        } else if pin.panel.isVisible {
+            pin.panel.orderOut(nil)
         }
     }
 
@@ -944,16 +1056,121 @@ final class PinToTopController: NSObject {
         tick()
     }
 
+    /// Window managers and Spaces can recreate a window (iPhone Mirroring does
+    /// this). Re-resolve the source by pid + title/frame instead of leaving the
+    /// pin attached to a dead CGWindowID.
+    private func rebindIfNeeded(_ pin: Pin) {
+        guard !pin.rebinding else { return }
+        let now = Date()
+        guard now.timeIntervalSince(pin.lastRebindAttempt) >= 1.5 else { return }
+        pin.lastRebindAttempt = now
+        pin.rebinding = true
+
+        let pid = pin.pid
+        let oldID = pin.windowID
+        let oldTitle = pin.title
+        let oldFrame = pin.lastQuartzFrame
+
+        SCShareableContent.getExcludingDesktopWindows(
+            false,
+            onScreenWindowsOnly: !showOnAllSpaces
+        ) { [weak self] content, _ in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                pin.rebinding = false
+                guard let content else { return }
+
+                let candidates = content.windows.filter {
+                    $0.windowID != oldID &&
+                    $0.owningApplication?.processID == pid
+                }
+                let titleMatch = candidates.first {
+                    self.titlesMatch(oldTitle, $0.title ?? "")
+                }
+                let target = titleMatch ?? candidates.min {
+                    self.frameScore($0.frame, oldFrame)
+                        < self.frameScore($1.frame, oldFrame)
+                }
+                guard let target else { return }
+                if titleMatch == nil && self.frameScore(target.frame, oldFrame) > 40 {
+                    return
+                }
+                self.rebind(pin, to: target)
+            }
+        }
+    }
+
+    private func frameScore(_ frame: CGRect, _ target: CGRect) -> CGFloat {
+        abs(frame.origin.x - target.origin.x)
+            + abs(frame.origin.y - target.origin.y)
+            + abs(frame.width - target.width)
+            + abs(frame.height - target.height)
+    }
+
+    private func rebind(_ pin: Pin, to window: SCWindow) {
+        let frame = window.frame
+        let scale = screenScale(forQuartz: frame)
+        let size = pixelSize(for: frame, scale: scale)
+
+        pin.config.width = Int(size.width)
+        pin.config.height = Int(size.height)
+
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let stream = SCStream(filter: filter, configuration: pin.config, delegate: pin)
+        let queue = DispatchQueue(
+            label: "com.automations.pintotop.stream",
+            qos: .userInitiated
+        )
+        do {
+            try stream.addStreamOutput(pin, type: .screen, sampleHandlerQueue: queue)
+        } catch {
+            pinLog("rebind output failed: \(error.localizedDescription)")
+            return
+        }
+
+        let oldID = pin.windowID
+        let oldStream = pin.stream
+
+        pin.windowID = window.windowID
+        pin.title = window.title ?? ""
+        pin.lastQuartzFrame = frame
+        if isFullyVisible(frame) {
+            pin.displayFrame = frame
+        }
+        pin.lastPixelSize = size
+        pin.scale = scale
+        pin.missingSince = nil
+        pin.suppressUntil = Date().addingTimeInterval(0.3)
+        pin.desiredVisible = false
+        pin.desiredSince = Date()
+        pin.stream = stream
+
+        // The dictionary is keyed by window id; re-key it so unpin and the
+        // menu checkmarks keep pointing at the same pin.
+        pins.removeValue(forKey: oldID)
+        pins[pin.windowID] = pin
+
+        stream.startCapture { error in
+            if let error {
+                pinLog("rebind start failed: \(error.localizedDescription)")
+            } else {
+                pinLog("rebound \(pin.windowID) \(pin.appName)")
+            }
+        }
+        oldStream?.stopCapture { _ in }
+        pin.panel.setFrame(appKitFrame(fromQuartz: pin.displayFrame), display: true)
+    }
+
     private struct WindowSnapshot {
         var frames: [CGWindowID: CGRect] = [:]
         var names: [CGWindowID: String] = [:]
         var fronts: [pid_t: CGWindowID] = [:]
     }
 
-    private func windowSnapshot() -> WindowSnapshot {
+    private func windowSnapshot(options: CGWindowListOption) -> WindowSnapshot {
         var snapshot = WindowSnapshot()
         guard let list = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
+            options.union(.excludeDesktopElements),
             kCGNullWindowID
         ) as? [[String: Any]] else {
             return snapshot
@@ -970,11 +1187,6 @@ final class PinToTopController: NSObject {
                 let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                 let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary)
             else { continue }
-
-            let centre = appKitPoint(fromQuartz: CGPoint(x: bounds.midX, y: bounds.midY))
-            guard NSScreen.screens.contains(where: { $0.frame.contains(centre) }) else {
-                continue
-            }
 
             let id = CGWindowID(number.uint32Value)
             let pid = pid_t(pidNumber.int32Value)
@@ -1014,6 +1226,21 @@ final class PinToTopController: NSObject {
     private func appKitPoint(fromQuartz point: CGPoint) -> CGPoint {
         let mainHeight = NSScreen.screens.first?.frame.maxY ?? 0
         return CGPoint(x: point.x, y: mainHeight - point.y)
+    }
+
+    /// A pinned window only makes sense while the whole window is on a display.
+    /// A window sliding to another workspace is partially off-screen and would
+    /// otherwise leave the mirror trailing behind it.
+    private func isFullyVisible(_ quartzFrame: CGRect) -> Bool {
+        let frame = appKitFrame(fromQuartz: quartzFrame)
+        let area = frame.width * frame.height
+        guard area > 0 else { return false }
+        let visible = NSScreen.screens.reduce(CGFloat(0)) { total, screen in
+            let intersection = screen.frame.intersection(frame)
+            guard !intersection.isNull else { return total }
+            return total + intersection.width * intersection.height
+        }
+        return visible / area >= 0.98
     }
 
     private func screenScale(forQuartz rect: CGRect) -> CGFloat {
@@ -1082,4 +1309,22 @@ public func mbPinToTopSetHotkey(_ keyCode: UInt32, _ flags: UInt64) -> Int32 {
         ok = PinToTopController.shared.setHotkey(keyCode: keyCode, flags: flags)
     }
     return ok ? 1 : 0
+}
+
+@_cdecl("mb_pintotop_set_show_on_all_spaces")
+public func mbPinToTopSetShowOnAllSpaces(_ on: Int32) {
+    guard #available(macOS 12.3, *) else { return }
+    if Thread.isMainThread {
+        PinToTopController.shared.setShowOnAllSpaces(on != 0)
+    } else {
+        DispatchQueue.main.async {
+            PinToTopController.shared.setShowOnAllSpaces(on != 0)
+        }
+    }
+}
+
+@_cdecl("mb_pintotop_set_show_all_spaces_callback")
+public func mbPinToTopSetShowAllSpacesCallback(_ callback: PinToTopShowAllSpacesFn?) {
+    guard #available(macOS 12.3, *) else { return }
+    PinToTopController.shared.setShowAllSpacesCallback(callback)
 }

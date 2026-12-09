@@ -128,7 +128,14 @@ Clicking the mirror brings the source app forward, raises that exact window,
 and replays the click, so the first click acts immediately. The mirror stays
 above sibling windows of the same app; it hides only while the pinned window is
 the app's front window or another app takes focus, and a short debounce keeps
-clicks from flashing it. Choosing the window again in the menu unpins it;
+clicks from flashing it. The **Show on all spaces** toggle (in the status
+submenu and on the **Pin to Top** page) is on by default: the pin stays visible
+on every workspace, and when the source window is moved off-screen (another
+Space or a tiling window manager's workspace), the mirror stays at its last
+visible frame and keeps showing the live window; it resumes following the
+window when it returns. Turn it off to keep the pin only on the workspace where
+the source window is currently on screen. Choosing the window again in the menu
+unpins it;
 **Unpin All** clears everything. Pinned windows follow their source window as
 it moves or resizes, and hide while the source app is frontmost or the window
 is off screen.

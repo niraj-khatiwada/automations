@@ -42,6 +42,7 @@ static PENDING_RESTORE: Mutex<Option<PendingRestore>> = Mutex::new(None);
 enum MenuBarAction {
     ToggleDenoiser(bool),
     SelectInput(String),
+    SetPinShowOnAllSpaces(bool),
 }
 
 struct MenuBarSignalState {
@@ -104,6 +105,11 @@ extern "C" fn on_menu_bar_select_input(uid: *const c_char) {
     if !uid.is_empty() {
         push_menu_bar_action(MenuBarAction::SelectInput(uid));
     }
+}
+
+/// Called from the status menu when "Show on all spaces" is toggled.
+pub(crate) extern "C" fn on_menu_bar_set_pin_show_all_spaces(on: i32) {
+    push_menu_bar_action(MenuBarAction::SetPinShowOnAllSpaces(on != 0));
 }
 
 fn cached_model() -> Result<&'static FastDPDFNet, String> {
@@ -950,6 +956,12 @@ impl MicrophoneController {
                     } else {
                         self.trigger_refresh();
                     }
+                    changed = true;
+                }
+                MenuBarAction::SetPinShowOnAllSpaces(on) => {
+                    store.pin_show_on_all_spaces = on;
+                    store.save();
+                    bridge::set_pin_show_on_all_spaces(on);
                     changed = true;
                 }
             }
