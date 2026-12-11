@@ -877,15 +877,14 @@ final class PinToTopController: NSObject {
         }
 
         let allSnapshot = windowSnapshot(options: .optionAll)
-        let onScreenSnapshot = showOnAllSpaces
-            ? nil
-            : windowSnapshot(options: .optionOnScreenOnly)
+        let onScreenSnapshot = windowSnapshot(options: .optionOnScreenOnly)
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let now = Date()
 
         for (id, pin) in pins {
             let allInfo = allSnapshot.frames[id]
-            let visibleInfo = showOnAllSpaces ? allInfo : onScreenSnapshot?.frames[id]
+            let onScreenInfo = onScreenSnapshot.frames[id]
+            let visibleInfo = showOnAllSpaces ? allInfo : onScreenInfo
 
             if !showOnAllSpaces {
                 // Current-workspace mode: the window must be on this Space and
@@ -925,7 +924,8 @@ final class PinToTopController: NSObject {
                 let shouldShow = shouldShowMirror(
                     pin: pin,
                     frontmost: frontmost,
-                    snapshot: onScreenSnapshot ?? allSnapshot,
+                    snapshot: onScreenSnapshot,
+                    onScreen: true,
                     now: now
                 )
                 applyVisibility(pin: pin, shouldShow: shouldShow, now: now)
@@ -970,6 +970,7 @@ final class PinToTopController: NSObject {
                 pin: pin,
                 frontmost: frontmost,
                 snapshot: allSnapshot,
+                onScreen: onScreenInfo != nil,
                 now: now
             )
             applyVisibility(pin: pin, shouldShow: shouldShow, now: now)
@@ -997,15 +998,23 @@ final class PinToTopController: NSObject {
         pin: Pin,
         frontmost: pid_t?,
         snapshot: WindowSnapshot,
+        onScreen: Bool,
         now: Date
     ) -> Bool {
         guard snapshot.frames[pin.windowID] != nil else { return false }
         if now < pin.suppressUntil { return false }
+
+        // If the source window is not on the current Space/screen (another
+        // workspace, or parked off-screen by a window manager), the mirror is
+        // the only visible copy, so always show it regardless of which app is
+        // frontmost or which window is focused.
+        if !onScreen { return true }
+
         guard frontmost == pin.pid else { return true }
 
-        // The app is active. Hide the mirror only when the pinned window is
-        // the window the app is actually using; if a sibling window is key,
-        // keep the mirror above it.
+        // The app is active and its window is on this Space. Hide the mirror
+        // only when the pinned window is the window the app is actually using;
+        // if a sibling window is key, keep the mirror above it.
         if let focused = focusedWindow(for: pin) {
             if let focusedID = axWindowID(focused) {
                 return focusedID != pin.windowID
